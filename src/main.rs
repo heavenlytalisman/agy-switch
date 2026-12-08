@@ -5,6 +5,7 @@
 // Antigravity keeps its login in one shared Windows Credential Manager entry, so profiles
 // are launched one at a time and the entry is snapshotted/restored per profile: on close the
 // live token is saved to <profile>.cred, and on launch that profile's token is restored.
+use std::collections::HashMap;
 use std::env;
 use std::fs;
 use std::io;
@@ -17,6 +18,14 @@ struct Profile {
     dir: PathBuf,
     account: String,
     login: Option<String>,
+    label: Option<String>,
+}
+
+impl Profile {
+    // What the UI shows: the user's label, else the data-dir name.
+    fn display(&self) -> &str {
+        self.label.as_deref().unwrap_or(&self.name)
+    }
 }
 
 struct Snapshot {
@@ -37,7 +46,10 @@ struct App {
     running: bool,
     saw_running: bool,
     active: Option<String>,
+    managing: bool,
     confirm_delete: Option<String>,
+    edit_name: Option<String>,
+    edit_text: String,
     last_check: Instant,
 }
 
@@ -71,7 +83,10 @@ impl App {
             running,
             saw_running,
             active,
+            managing: false,
             confirm_delete: None,
+            edit_name: None,
+            edit_text: String::new(),
             last_check: Instant::now(),
         }
     }
@@ -143,6 +158,26 @@ impl App {
             Err(e) => format!("could not delete {name}: {e}"),
         };
     }
+
+    fn begin_rename(&mut self, i: usize) {
+        self.confirm_delete = None;
+        self.edit_name = Some(self.profiles[i].name.clone());
+        self.edit_text = self.profiles[i].display().to_string();
+    }
+
+    fn save_rename(&mut self) {
+        let Some(name) = self.edit_name.take() else {
+            return;
+        };
+        let label = self.edit_text.trim().to_string();
+        let result = write_label(&name, &label);
+        self.reload();
+        self.status = match result {
+            Ok(()) if label.is_empty() => format!("Cleared name for {name}."),
+            Ok(()) => format!("Renamed {name} to {label}."),
+            Err(e) => format!("could not rename {name}: {e}"),
+        };
+    }
 }
 
 impl eframe::App for App {
@@ -151,9 +186,14 @@ impl eframe::App for App {
         let mut open_idx = None;
         let mut do_refresh = false;
         let mut do_new = false;
+        let mut toggle_manage = false;
         let mut confirm_idx = None;
         let mut cancel_delete = false;
         let mut delete_idx = None;
+        let mut rename_idx = None;
+        let mut rename_save = false;
+        let mut rename_cancel = false;
+        let mut editing_text = self.edit_text.clone();
 
         // Re-check once a second: unlock on exit and save the live login on close.
         if self.last_check.elapsed() >= Duration::from_secs(1) {
@@ -189,13 +229,19 @@ impl eframe::App for App {
                 ui.label(egui::RichText::new("Antigravity Launcher").heading());
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if ui
+                        .selectable_label(self.managing, "Manage")
+                        .clicked()
+                    {
+                        toggle_manage = true;
+                    }
+                    if ui.button("Refresh").clicked() {
+                        do_refresh = true;
+                    }
+                    if ui
                         .add_enabled(can_launch, egui::Button::new("New profile"))
                         .clicked()
                     {
                         do_new = true;
-                    }
-                    if ui.button("Refresh").clicked() {
-                        do_refresh = true;
                     }
                 });
             });
@@ -220,26 +266,37 @@ impl eframe::App for App {
                     }
                     for (i, p) in self.profiles.iter().enumerate() {
                         let confirming = self.confirm_delete.as_deref() == Some(p.name.as_str());
+                        let editing = self.edit_name.as_deref() == Some(p.name.as_str());
                         egui::Frame::group(ui.style())
                             .inner_margin(egui::Margin::symmetric(10, 8))
                             .show(ui, |ui| {
                                 ui.horizontal(|ui| {
                                     ui.vertical(|ui| {
-                                        ui.label(egui::RichText::new(&p.name).strong());
-                                        if confirming {
+                                        ui.label(egui::RichText::new(p.display()).strong());
+                                        if editing {
+                                            ui.add(
+                                                egui::TextEdit::singleline(&mut editing_text)
+                                                    .desired_width(200.0)
+                                                    .hint_text("profile name"),
+                                            );
+                                        } else if confirming {
                                             ui.colored_label(
                                                 egui::Color32::from_rgb(220, 96, 96),
                                                 "Delete this profile and its saved data?",
                                             );
                                         } else {
+                                            let mut detail = String::new();
+                                            if p.label.is_some() {
+                                                detail.push_str(&p.name);
+                                                detail.push_str("  ·  ");
+                                            }
+                                            detail.push_str(&p.account);
+                                            detail.push_str("  ·  login: ");
+                                            detail.push_str(
+                                                p.login.as_deref().unwrap_or("not saved"),
+                                            );
                                             ui.label(
-                                                egui::RichText::new(format!(
-                                                    "{}  ·  login: {}",
-                                                    p.account,
-                                                    p.login.as_deref().unwrap_or("not saved")
-                                                ))
-                                                .monospace()
-                                                .weak(),
+                                                egui::RichText::new(detail).monospace().weak(),
                                             );
                                         }
                                     });
@@ -253,16 +310,22 @@ impl eframe::App for App {
                                                 if ui.button("Cancel").clicked() {
                                                     cancel_delete = true;
                                                 }
-                                            } else {
+                                            } else if editing {
+                                                if ui.button("Save").clicked() {
+                                                    rename_save = true;
+                                                }
+                                                if ui.button("Cancel").clicked() {
+                                                    rename_cancel = true;
+                                                }
+                                            } else if self.managing {
                                                 if ui
                                                     .add_enabled(
                                                         can_launch,
-                                                        egui::Button::new("Open")
-                                                            .min_size(egui::vec2(72.0, 28.0)),
+                                                        egui::Button::new("Rename"),
                                                     )
                                                     .clicked()
                                                 {
-                                                    open_idx = Some(i);
+                                                    rename_idx = Some(i);
                                                 }
                                                 if ui
                                                     .add_enabled(
@@ -273,6 +336,15 @@ impl eframe::App for App {
                                                 {
                                                     confirm_idx = Some(i);
                                                 }
+                                            } else if ui
+                                                .add_enabled(
+                                                    can_launch,
+                                                    egui::Button::new("Open")
+                                                        .min_size(egui::vec2(72.0, 28.0)),
+                                                )
+                                                .clicked()
+                                            {
+                                                open_idx = Some(i);
                                             }
                                         },
                                     );
@@ -292,11 +364,27 @@ impl eframe::App for App {
         if do_new {
             self.new_profile();
         }
+        if toggle_manage {
+            self.managing = !self.managing;
+            self.confirm_delete = None;
+            self.edit_name = None;
+        }
         if cancel_delete {
             self.confirm_delete = None;
         }
+        if rename_cancel {
+            self.edit_name = None;
+        }
         if let Some(i) = confirm_idx {
+            self.edit_name = None;
             self.confirm_delete = Some(self.profiles[i].name.clone());
+        }
+        if let Some(i) = rename_idx {
+            self.begin_rename(i);
+        }
+        if rename_save {
+            self.edit_text = editing_text;
+            self.save_rename();
         }
         if let Some(i) = delete_idx {
             let name = self.profiles[i].name.clone();
@@ -330,6 +418,7 @@ fn run_gui() {
 fn discover_profiles() -> io::Result<Vec<Profile>> {
     let appdata = env::var("APPDATA")
         .map_err(|_| io::Error::new(io::ErrorKind::NotFound, "APPDATA not set"))?;
+    let labels = read_labels();
     let mut profiles = Vec::new();
     for entry in fs::read_dir(PathBuf::from(appdata))? {
         let entry = entry?;
@@ -345,11 +434,13 @@ fn discover_profiles() -> io::Result<Vec<Profile>> {
         let login = read_snapshot(&name)
             .map(|s| s.email)
             .filter(|e| !e.is_empty());
+        let label = labels.get(&name).cloned();
         profiles.push(Profile {
             name,
             dir,
             account,
             login,
+            label,
         });
     }
     profiles.sort_by_key(|p| profile_order(&p.name));
@@ -596,6 +687,53 @@ fn snapshot_file(profile: &str) -> PathBuf {
     state_dir().join("credentials").join(format!("{profile}.cred"))
 }
 
+// Display names live in the launcher's own state, so a rename never moves profile data.
+fn labels_file() -> PathBuf {
+    state_dir().join("labels.txt")
+}
+
+fn read_labels() -> HashMap<String, String> {
+    fs::read_to_string(labels_file())
+        .map(|raw| decode_labels(&raw))
+        .unwrap_or_default()
+}
+
+fn encode_labels(labels: &HashMap<String, String>) -> String {
+    let mut keys: Vec<&String> = labels.keys().collect();
+    keys.sort();
+    let mut out = String::new();
+    for key in keys {
+        out.push_str(key);
+        out.push('=');
+        out.push_str(&labels[key]);
+        out.push('\n');
+    }
+    out
+}
+
+fn decode_labels(raw: &str) -> HashMap<String, String> {
+    raw.lines()
+        .filter_map(|line| line.split_once('='))
+        .filter_map(|(key, value)| {
+            let key = key.trim();
+            let value = value.trim();
+            (!key.is_empty() && !value.is_empty()).then(|| (key.to_string(), value.to_string()))
+        })
+        .collect()
+}
+
+fn write_label(dir_name: &str, label: &str) -> io::Result<()> {
+    let mut labels = read_labels();
+    let label = label.trim();
+    if label.is_empty() {
+        labels.remove(dir_name);
+    } else {
+        labels.insert(dir_name.to_string(), label.to_string());
+    }
+    fs::create_dir_all(state_dir())?;
+    fs::write(labels_file(), encode_labels(&labels))
+}
+
 fn encode_snapshot(snap: &Snapshot) -> Vec<u8> {
     let mut data = Vec::new();
     data.extend_from_slice(snap.user.as_bytes());
@@ -741,6 +879,19 @@ mod tests {
     }
 
     #[test]
+    fn labels_round_trip() {
+        let mut labels = HashMap::new();
+        labels.insert("Antigravity2".to_string(), "Work = main".to_string());
+        labels.insert("Antigravity3".to_string(), "Personal".to_string());
+        let back = decode_labels(&encode_labels(&labels));
+        assert_eq!(back, labels);
+        let parsed = decode_labels("A=one\n\nB = two words \nbadline\n=empty\n");
+        assert_eq!(parsed.get("A").map(String::as_str), Some("one"));
+        assert_eq!(parsed.get("B").map(String::as_str), Some("two words"));
+        assert_eq!(parsed.len(), 2);
+    }
+
+    #[test]
     fn rejects_unsafe_profile_paths() {
         for name in ["..", ".", "Antigravity IDE", "Antigravity/..", "Other"] {
             assert!(profile_dir(name).is_none(), "{name} must be rejected");
@@ -776,6 +927,7 @@ mod tests {
             dir: PathBuf::new(),
             account: String::new(),
             login: None,
+            label: None,
         };
         assert_eq!(next_profile_name(&[mk("Antigravity")]), "Antigravity2");
         assert_eq!(
