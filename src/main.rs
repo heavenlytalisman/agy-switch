@@ -11,6 +11,7 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 struct Profile {
@@ -187,6 +188,7 @@ impl eframe::App for App {
         let mut do_refresh = false;
         let mut do_new = false;
         let mut toggle_manage = false;
+        let mut do_close_all = false;
         let mut confirm_idx = None;
         let mut cancel_delete = false;
         let mut delete_idx = None;
@@ -250,10 +252,15 @@ impl eframe::App for App {
             ui.add_space(6.0);
 
             if self.running {
-                ui.colored_label(
-                    egui::Color32::from_rgb(224, 168, 74),
-                    "Antigravity is running — close it before opening another profile.",
-                );
+                ui.horizontal(|ui| {
+                    ui.colored_label(
+                        egui::Color32::from_rgb(224, 168, 74),
+                        "Antigravity is running — close it before opening another profile.",
+                    );
+                    if ui.button("Close all").clicked() {
+                        do_close_all = true;
+                    }
+                });
                 ui.add_space(6.0);
             }
 
@@ -358,6 +365,14 @@ impl eframe::App for App {
             ui.label(egui::RichText::new(&self.status).small().weak());
         });
 
+        if do_close_all {
+            let n = close_all_antigravity();
+            self.status = if n == 0 {
+                "No Antigravity windows to close.".to_string()
+            } else {
+                format!("Closing {n} Antigravity window(s)…")
+            };
+        }
         if do_refresh {
             self.reload();
         }
@@ -546,6 +561,82 @@ fn antigravity_running() -> bool {
 
 fn process_listed(stdout: &[u8]) -> bool {
     String::from_utf8_lossy(stdout).contains("Antigravity.exe")
+}
+
+// ---------- closing all Antigravity windows ----------
+
+const WM_CLOSE: u32 = 0x0010;
+const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;
+
+#[allow(non_snake_case)]
+#[link(name = "user32")]
+extern "system" {
+    fn EnumWindows(cb: extern "system" fn(isize, isize) -> i32, lparam: isize) -> i32;
+    fn IsWindowVisible(hwnd: isize) -> i32;
+    fn GetWindowTextLengthW(hwnd: isize) -> i32;
+    fn GetWindowThreadProcessId(hwnd: isize, pid: *mut u32) -> u32;
+    fn PostMessageW(hwnd: isize, msg: u32, wparam: usize, lparam: isize) -> i32;
+}
+
+#[allow(non_snake_case)]
+#[link(name = "kernel32")]
+extern "system" {
+    fn OpenProcess(access: u32, inherit: i32, pid: u32) -> isize;
+    fn QueryFullProcessImageNameW(
+        process: isize,
+        flags: u32,
+        buf: *mut u16,
+        size: *mut u32,
+    ) -> i32;
+    fn CloseHandle(handle: isize) -> i32;
+}
+
+static CLOSE_SENT: AtomicUsize = AtomicUsize::new(0);
+
+// Sends WM_CLOSE to each visible Antigravity top-level window: an orderly quit, not a kill.
+fn close_all_antigravity() -> usize {
+    CLOSE_SENT.store(0, Ordering::SeqCst);
+    // SAFETY: EnumWindows calls our callback synchronously with valid window handles.
+    unsafe {
+        EnumWindows(close_window, 0);
+    }
+    CLOSE_SENT.load(Ordering::SeqCst)
+}
+
+extern "system" fn close_window(hwnd: isize, _lparam: isize) -> i32 {
+    // SAFETY: standard Win32 window queries; only handles provided by EnumWindows are used.
+    unsafe {
+        if IsWindowVisible(hwnd) == 0 || GetWindowTextLengthW(hwnd) == 0 {
+            return 1;
+        }
+        let mut pid = 0u32;
+        GetWindowThreadProcessId(hwnd, &mut pid);
+        if pid != 0 && is_antigravity_process(pid) && PostMessageW(hwnd, WM_CLOSE, 0, 0) != 0 {
+            CLOSE_SENT.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+    1
+}
+
+fn is_antigravity_process(pid: u32) -> bool {
+    // SAFETY: handle is closed before returning; buffer size is reported back in `len`.
+    unsafe {
+        let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if handle == 0 {
+            return false;
+        }
+        let mut buf = [0u16; 1024];
+        let mut len = buf.len() as u32;
+        let ok = QueryFullProcessImageNameW(handle, 0, buf.as_mut_ptr(), &mut len) != 0;
+        CloseHandle(handle);
+        ok && is_antigravity_image(&String::from_utf16_lossy(&buf[..len as usize]))
+    }
+}
+
+fn is_antigravity_image(path: &str) -> bool {
+    path.rsplit('\\')
+        .next()
+        .is_some_and(|name| name.eq_ignore_ascii_case("Antigravity.exe"))
 }
 
 fn launch(p: &Profile) -> io::Result<()> {
@@ -843,6 +934,14 @@ mod tests {
     }
 
     #[test]
+    fn matches_antigravity_image_name() {
+        assert!(is_antigravity_image(r"C:\Users\me\AppData\Local\Programs\antigravity\Antigravity.exe"));
+        assert!(is_antigravity_image(r"C:\x\ANTIGRAVITY.EXE"));
+        assert!(!is_antigravity_image(r"C:\x\Antigravity IDE\Antigravity IDE.exe"));
+        assert!(!is_antigravity_image("Antigravity.exe.bak"));
+    }
+
+    #[test]
     fn round_trips_snapshot() {
         let snap = Snapshot {
             user: "antigravity".to_string(),
@@ -862,6 +961,21 @@ mod tests {
         let blob = br#"{"token":"...","id_token_email":"me@x.y"}"#;
         assert_eq!(cred_email(blob).as_deref(), Some("me@x.y"));
         assert_eq!(cred_email(b"not json"), None);
+    }
+
+    // Closes a live Antigravity session; run explicitly with `cargo test -- --ignored` while it is open.
+    #[test]
+    #[ignore]
+    fn closes_running_antigravity() {
+        let windows = close_all_antigravity();
+        assert!(windows > 0, "expected at least one Antigravity window");
+        for _ in 0..40 {
+            std::thread::sleep(Duration::from_millis(500));
+            if !antigravity_running() {
+                return;
+            }
+        }
+        panic!("Antigravity still running after WM_CLOSE");
     }
 
     // Touches the real Credential Manager; run explicitly with `cargo test -- --ignored`.
