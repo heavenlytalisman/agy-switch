@@ -2,8 +2,9 @@
 // Antigravity profile launcher: lists profiles under %APPDATA%\Antigravity*,
 // labels each with its signed-in Google account, and opens the chosen one.
 // GUI only (no console window in release builds).
-// Profiles are launched one at a time: Antigravity keeps its login in a single Windows
-// Credential Manager entry, so two live instances overwrite each other's account.
+// Antigravity keeps its login in one shared Windows Credential Manager entry, so profiles
+// are launched one at a time and the entry is snapshotted/restored per profile: on close the
+// live token is saved to <profile>.cred, and on launch that profile's token is restored.
 use std::env;
 use std::fs;
 use std::io;
@@ -15,6 +16,13 @@ struct Profile {
     name: String,
     dir: PathBuf,
     account: String,
+    login: Option<String>,
+}
+
+struct Snapshot {
+    user: String,
+    email: String,
+    blob: Vec<u8>,
 }
 
 fn main() {
@@ -27,12 +35,14 @@ struct App {
     profiles: Vec<Profile>,
     status: String,
     running: bool,
+    saw_running: bool,
+    active: Option<String>,
     last_check: Instant,
 }
 
 impl App {
     fn new() -> Self {
-        let (profiles, status) = match discover_profiles() {
+        let (profiles, mut status) = match discover_profiles() {
             Ok(p) if p.is_empty() => (p, "No profiles found. Use 'New profile'.".to_string()),
             Ok(p) => {
                 let n = p.len();
@@ -40,10 +50,26 @@ impl App {
             }
             Err(e) => (Vec::new(), format!("error: {e}")),
         };
+
+        let running = antigravity_running();
+        let mut active = None;
+        let mut saw_running = false;
+        // A launch can outlive this window; if Antigravity has since exited, save now.
+        if let Some(name) = take_active() {
+            if running {
+                active = Some(name);
+                saw_running = true;
+            } else if let Err(e) = snapshot_live_credential(&name) {
+                status = format!("could not save login for {name}: {e}");
+            }
+        }
+
         Self {
             profiles,
             status,
-            running: antigravity_running(),
+            running,
+            saw_running,
+            active,
             last_check: Instant::now(),
         }
     }
@@ -64,11 +90,19 @@ impl App {
             self.status = "Close Antigravity before opening another profile.".to_string();
             return;
         }
+        let name = self.profiles[i].name.clone();
+        let restored = restore_snapshot(&name);
         let p = &self.profiles[i];
         self.status = match launch(p) {
             Ok(()) => {
                 self.running = true;
-                format!("Launched {} ({})", p.name, p.account)
+                self.saw_running = false;
+                self.active = Some(name.clone());
+                if restored {
+                    format!("Launched {name} with its saved login.")
+                } else {
+                    format!("Launched {name} — sign in, then close Antigravity to save this login.")
+                }
             }
             Err(e) => format!("error: {e}"),
         };
@@ -80,14 +114,17 @@ impl App {
             self.status = "Close Antigravity before creating a new profile.".to_string();
             return;
         }
-        self.status = match create_new_profile(&self.profiles) {
+        let msg = match create_new_profile(&self.profiles) {
             Ok(name) => {
                 self.running = true;
-                format!("Launched {name} — sign in, then Refresh.")
+                self.saw_running = false;
+                self.active = Some(name.clone());
+                format!("Launched {name} — sign in, then close Antigravity to save this login.")
             }
             Err(e) => format!("error: {e}"),
         };
         self.reload();
+        self.status = msg;
     }
 }
 
@@ -98,13 +135,33 @@ impl eframe::App for App {
         let mut do_refresh = false;
         let mut do_new = false;
 
-        // Re-check once a second so the buttons unlock as soon as Antigravity exits.
+        // Re-check once a second: unlock on exit and save the live login on close.
         if self.last_check.elapsed() >= Duration::from_secs(1) {
-            self.running = antigravity_running();
+            let now_running = antigravity_running();
+            if now_running && !self.saw_running {
+                self.saw_running = true;
+                if let Some(name) = &self.active {
+                    set_active(name);
+                }
+            }
+            if !now_running && self.saw_running {
+                self.saw_running = false;
+                let saved = self
+                    .active
+                    .take()
+                    .map(|name| (name.clone(), snapshot_live_credential(&name)));
+                clear_active();
+                self.reload();
+                if let Some((name, Err(e))) = saved {
+                    self.status = format!("could not save login for {name}: {e}");
+                } else if let Some((name, Ok(()))) = saved {
+                    self.status = format!("Saved {name}'s login.");
+                }
+            }
+            self.running = now_running;
             self.last_check = Instant::now();
         }
-        ui.ctx()
-            .request_repaint_after(Duration::from_secs(1));
+        ui.ctx().request_repaint_after(Duration::from_secs(1));
         let can_launch = !self.running;
 
         egui::CentralPanel::default().show(ui, |ui| {
@@ -149,7 +206,13 @@ impl eframe::App for App {
                                     ui.vertical(|ui| {
                                         ui.label(egui::RichText::new(&p.name).strong());
                                         ui.label(
-                                            egui::RichText::new(&p.account).monospace().weak(),
+                                            egui::RichText::new(format!(
+                                                "{}  ·  login: {}",
+                                                p.account,
+                                                p.login.as_deref().unwrap_or("not saved")
+                                            ))
+                                            .monospace()
+                                            .weak(),
                                         );
                                     });
                                     ui.with_layout(
@@ -223,7 +286,15 @@ fn discover_profiles() -> io::Result<Vec<Profile>> {
         }
         let dir = entry.path();
         let account = read_account(&dir).unwrap_or_else(|| "(not signed in)".to_string());
-        profiles.push(Profile { name, dir, account });
+        let login = read_snapshot(&name)
+            .map(|s| s.email)
+            .filter(|e| !e.is_empty());
+        profiles.push(Profile {
+            name,
+            dir,
+            account,
+            login,
+        });
     }
     profiles.sort_by_key(|p| profile_order(&p.name));
     Ok(profiles)
@@ -255,10 +326,18 @@ fn read_account(dir: &Path) -> Option<String> {
     account_from_storage(&raw)
 }
 
-// Pulls one string value out of the app's storage JSON without pulling in a JSON crate.
 fn account_from_storage(raw: &str) -> Option<String> {
-    let key = "\"agy.onboarding.lastLoginUsername\"";
-    let after_key = &raw[raw.find(key)? + key.len()..];
+    json_string_value(raw, "\"agy.onboarding.lastLoginUsername\"")
+}
+
+fn cred_email(blob: &[u8]) -> Option<String> {
+    let text = String::from_utf8_lossy(blob);
+    json_string_value(&text, "\"id_token_email\"")
+}
+
+// Pulls one string value out of flat JSON without pulling in a JSON crate.
+fn json_string_value(raw: &str, quoted_key: &str) -> Option<String> {
+    let after_key = &raw[raw.find(quoted_key)? + quoted_key.len()..];
     let after_colon = &after_key[after_key.find(':')? + 1..];
     let value = &after_colon[after_colon.find('"')? + 1..];
     let end = value.find('"')?;
@@ -337,6 +416,176 @@ fn create_new_profile(profiles: &[Profile]) -> io::Result<String> {
     Ok(name)
 }
 
+// ---------- shared login (Windows Credential Manager) ----------
+
+const CRED_TARGET: &str = "gemini:antigravity";
+const CRED_TYPE_GENERIC: u32 = 1;
+const CRED_PERSIST_LOCAL_MACHINE: u32 = 2;
+
+#[repr(C)]
+struct FileTime {
+    low: u32,
+    high: u32,
+}
+
+#[repr(C)]
+struct CredentialW {
+    flags: u32,
+    type_: u32,
+    target_name: *mut u16,
+    comment: *mut u16,
+    last_written: FileTime,
+    blob_size: u32,
+    blob: *mut u8,
+    persist: u32,
+    attribute_count: u32,
+    attributes: *mut core::ffi::c_void,
+    target_alias: *mut u16,
+    user_name: *mut u16,
+}
+
+#[allow(non_snake_case)]
+#[link(name = "advapi32")]
+extern "system" {
+    fn CredReadW(target: *const u16, type_: u32, flags: u32, out: *mut *mut CredentialW) -> i32;
+    fn CredWriteW(cred: *const CredentialW, flags: u32) -> i32;
+    fn CredFree(ptr: *mut core::ffi::c_void);
+}
+
+fn to_wide(s: &str) -> Vec<u16> {
+    s.encode_utf16().chain(std::iter::once(0)).collect()
+}
+
+fn from_wide(ptr: *const u16) -> String {
+    if ptr.is_null() {
+        return String::new();
+    }
+    let mut len = 0;
+    // SAFETY: ptr is a NUL-terminated string owned by the credential entry.
+    unsafe {
+        while *ptr.add(len) != 0 {
+            len += 1;
+        }
+        String::from_utf16_lossy(std::slice::from_raw_parts(ptr, len))
+    }
+}
+
+fn cred_read() -> Option<Snapshot> {
+    let target = to_wide(CRED_TARGET);
+    let mut ptr: *mut CredentialW = std::ptr::null_mut();
+    // SAFETY: CredReadW allocates; CredFree releases it before returning.
+    unsafe {
+        if CredReadW(target.as_ptr(), CRED_TYPE_GENERIC, 0, &mut ptr) == 0 || ptr.is_null() {
+            return None;
+        }
+        let c = &*ptr;
+        let user = from_wide(c.user_name);
+        let blob = std::slice::from_raw_parts(c.blob, c.blob_size as usize).to_vec();
+        CredFree(ptr as *mut core::ffi::c_void);
+        Some(Snapshot {
+            user,
+            email: cred_email(&blob).unwrap_or_default(),
+            blob,
+        })
+    }
+}
+
+fn cred_write(snap: &Snapshot) -> bool {
+    let mut target = to_wide(CRED_TARGET);
+    let mut user = to_wide(&snap.user);
+    let mut blob = snap.blob.clone();
+    let cred = CredentialW {
+        flags: 0,
+        type_: CRED_TYPE_GENERIC,
+        target_name: target.as_mut_ptr(),
+        comment: std::ptr::null_mut(),
+        last_written: FileTime { low: 0, high: 0 },
+        blob_size: blob.len() as u32,
+        blob: blob.as_mut_ptr(),
+        persist: CRED_PERSIST_LOCAL_MACHINE,
+        attribute_count: 0,
+        attributes: std::ptr::null_mut(),
+        target_alias: std::ptr::null_mut(),
+        user_name: user.as_mut_ptr(),
+    };
+    // SAFETY: buffers stay alive for the call; CredWriteW copies the data.
+    unsafe { CredWriteW(&cred, 0) != 0 }
+}
+
+fn state_dir() -> PathBuf {
+    PathBuf::from(env::var("LOCALAPPDATA").unwrap_or_default()).join("AntigravityLauncher")
+}
+
+fn snapshot_file(profile: &str) -> PathBuf {
+    state_dir().join("credentials").join(format!("{profile}.cred"))
+}
+
+fn encode_snapshot(snap: &Snapshot) -> Vec<u8> {
+    let mut data = Vec::new();
+    data.extend_from_slice(snap.user.as_bytes());
+    data.push(b'\n');
+    data.extend_from_slice(snap.email.as_bytes());
+    data.push(b'\n');
+    data.extend_from_slice(&snap.blob);
+    data
+}
+
+fn decode_snapshot(data: &[u8]) -> Option<Snapshot> {
+    let nl1 = data.iter().position(|&b| b == b'\n')?;
+    let rest = &data[nl1 + 1..];
+    let nl2 = rest.iter().position(|&b| b == b'\n')?;
+    let blob = rest[nl2 + 1..].to_vec();
+    if blob.is_empty() {
+        return None;
+    }
+    Some(Snapshot {
+        user: String::from_utf8_lossy(&data[..nl1]).to_string(),
+        email: String::from_utf8_lossy(&rest[..nl2]).to_string(),
+        blob,
+    })
+}
+
+fn read_snapshot(profile: &str) -> Option<Snapshot> {
+    decode_snapshot(&fs::read(snapshot_file(profile)).ok()?)
+}
+
+fn write_snapshot(profile: &str, snap: &Snapshot) -> io::Result<()> {
+    let file = snapshot_file(profile);
+    if let Some(dir) = file.parent() {
+        fs::create_dir_all(dir)?;
+    }
+    fs::write(file, encode_snapshot(snap))
+}
+
+fn snapshot_live_credential(profile: &str) -> io::Result<()> {
+    let snap = cred_read()
+        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no Antigravity login found"))?;
+    write_snapshot(profile, &snap)
+}
+
+fn restore_snapshot(profile: &str) -> bool {
+    read_snapshot(profile).is_some_and(|snap| cred_write(&snap))
+}
+
+// Remembers a launch that may outlive this window, so its login still gets saved.
+fn active_file() -> PathBuf {
+    state_dir().join("active.txt")
+}
+
+fn set_active(profile: &str) {
+    let _ = fs::create_dir_all(state_dir()).and_then(|_| fs::write(active_file(), profile));
+}
+
+fn clear_active() {
+    let _ = fs::remove_file(active_file());
+}
+
+fn take_active() -> Option<String> {
+    let name = fs::read_to_string(active_file()).ok()?.trim().to_string();
+    let _ = fs::remove_file(active_file());
+    (!name.is_empty()).then_some(name)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -380,11 +629,48 @@ mod tests {
     }
 
     #[test]
+    fn round_trips_snapshot() {
+        let snap = Snapshot {
+            user: "antigravity".to_string(),
+            email: "a@b.c".to_string(),
+            blob: b"{\"id_token_email\":\"a@b.c\"}".to_vec(),
+        };
+        let back = decode_snapshot(&encode_snapshot(&snap)).expect("decodes");
+        assert_eq!(back.user, "antigravity");
+        assert_eq!(back.email, "a@b.c");
+        assert_eq!(back.blob, snap.blob);
+        assert!(decode_snapshot(b"only-one-line").is_none());
+        assert!(decode_snapshot(b"u\ne\n").is_none());
+    }
+
+    #[test]
+    fn reads_email_from_token() {
+        let blob = br#"{"token":"...","id_token_email":"me@x.y"}"#;
+        assert_eq!(cred_email(blob).as_deref(), Some("me@x.y"));
+        assert_eq!(cred_email(b"not json"), None);
+    }
+
+    // Touches the real Credential Manager; run explicitly with `cargo test -- --ignored`.
+    #[test]
+    #[ignore]
+    fn live_credential_roundtrip() {
+        let snap = cred_read().expect("Antigravity credential present");
+        assert!(!snap.blob.is_empty());
+        let profile = "_selftest";
+        write_snapshot(profile, &snap).expect("write snapshot");
+        assert_eq!(read_snapshot(profile).expect("read snapshot").blob, snap.blob);
+        assert!(restore_snapshot(profile), "restore snapshot");
+        assert_eq!(cred_read().expect("reread").blob, snap.blob);
+        let _ = fs::remove_file(snapshot_file(profile));
+    }
+
+    #[test]
     fn picks_next_profile_name() {
         let mk = |n: &str| Profile {
             name: n.to_string(),
             dir: PathBuf::new(),
             account: String::new(),
+            login: None,
         };
         assert_eq!(next_profile_name(&[mk("Antigravity")]), "Antigravity2");
         assert_eq!(
