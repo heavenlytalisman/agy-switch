@@ -2,14 +2,14 @@
 // Antigravity profile launcher: lists profiles under %APPDATA%\Antigravity*,
 // labels each with its signed-in Google account, and opens the chosen one.
 // GUI only (no console window in release builds).
-// shortcut: no running-instance detection; launching an already-open profile just focuses
-// the existing window (Antigravity's single-instance lock). Add per-process cmdline checks
-// only if focusing behaviour becomes confusing.
+// Profiles are launched one at a time: Antigravity keeps its login in a single Windows
+// Credential Manager entry, so two live instances overwrite each other's account.
 use std::env;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::time::{Duration, Instant};
 
 struct Profile {
     name: String,
@@ -26,6 +26,8 @@ fn main() {
 struct App {
     profiles: Vec<Profile>,
     status: String,
+    running: bool,
+    last_check: Instant,
 }
 
 impl App {
@@ -38,7 +40,12 @@ impl App {
             }
             Err(e) => (Vec::new(), format!("error: {e}")),
         };
-        Self { profiles, status }
+        Self {
+            profiles,
+            status,
+            running: antigravity_running(),
+            last_check: Instant::now(),
+        }
     }
 
     fn reload(&mut self) {
@@ -52,16 +59,32 @@ impl App {
     }
 
     fn open(&mut self, i: usize) {
+        if antigravity_running() {
+            self.running = true;
+            self.status = "Close Antigravity before opening another profile.".to_string();
+            return;
+        }
         let p = &self.profiles[i];
         self.status = match launch(p) {
-            Ok(()) => format!("Launched {} ({})", p.name, p.account),
+            Ok(()) => {
+                self.running = true;
+                format!("Launched {} ({})", p.name, p.account)
+            }
             Err(e) => format!("error: {e}"),
         };
     }
 
     fn new_profile(&mut self) {
+        if antigravity_running() {
+            self.running = true;
+            self.status = "Close Antigravity before creating a new profile.".to_string();
+            return;
+        }
         self.status = match create_new_profile(&self.profiles) {
-            Ok(name) => format!("Launched {name} — sign in, then Refresh."),
+            Ok(name) => {
+                self.running = true;
+                format!("Launched {name} — sign in, then Refresh.")
+            }
             Err(e) => format!("error: {e}"),
         };
         self.reload();
@@ -75,11 +98,23 @@ impl eframe::App for App {
         let mut do_refresh = false;
         let mut do_new = false;
 
+        // Re-check once a second so the buttons unlock as soon as Antigravity exits.
+        if self.last_check.elapsed() >= Duration::from_secs(1) {
+            self.running = antigravity_running();
+            self.last_check = Instant::now();
+        }
+        ui.ctx()
+            .request_repaint_after(Duration::from_secs(1));
+        let can_launch = !self.running;
+
         egui::CentralPanel::default().show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.label(egui::RichText::new("Antigravity Launcher").heading());
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.button("New profile").clicked() {
+                    if ui
+                        .add_enabled(can_launch, egui::Button::new("New profile"))
+                        .clicked()
+                    {
                         do_new = true;
                     }
                     if ui.button("Refresh").clicked() {
@@ -90,6 +125,14 @@ impl eframe::App for App {
             ui.add_space(6.0);
             ui.separator();
             ui.add_space(6.0);
+
+            if self.running {
+                ui.colored_label(
+                    egui::Color32::from_rgb(224, 168, 74),
+                    "Antigravity is running — close it before opening another profile.",
+                );
+                ui.add_space(6.0);
+            }
 
             egui::ScrollArea::vertical()
                 .auto_shrink([false, false])
@@ -113,7 +156,11 @@ impl eframe::App for App {
                                         egui::Layout::right_to_left(egui::Align::Center),
                                         |ui| {
                                             if ui
-                                                .add_sized([72.0, 28.0], egui::Button::new("Open"))
+                                                .add_enabled(
+                                                    can_launch,
+                                                    egui::Button::new("Open")
+                                                        .min_size(egui::vec2(72.0, 28.0)),
+                                                )
                                                 .clicked()
                                             {
                                                 open_idx = Some(i);
@@ -238,6 +285,23 @@ fn require_exe() -> io::Result<PathBuf> {
     }
 }
 
+// True when any Antigravity.exe image is running. Every profile shares one Windows
+// Credential Manager login, so running two at once makes them overwrite each other's account.
+fn antigravity_running() -> bool {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    Command::new("tasklist")
+        .args(["/FI", "IMAGENAME eq Antigravity.exe", "/NH"])
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+        .map(|o| process_listed(&o.stdout))
+        .unwrap_or(false)
+}
+
+fn process_listed(stdout: &[u8]) -> bool {
+    String::from_utf8_lossy(stdout).contains("Antigravity.exe")
+}
+
 fn launch(p: &Profile) -> io::Result<()> {
     let exe = require_exe()?;
     Command::new(&exe)
@@ -305,6 +369,14 @@ mod tests {
     fn orders_profiles() {
         assert!(profile_order("Antigravity") < profile_order("Antigravity2"));
         assert!(profile_order("Antigravity2") < profile_order("Antigravity10"));
+    }
+
+    #[test]
+    fn detects_running_process() {
+        let running = b"Antigravity.exe           3868 Console        1     94,312 K";
+        let idle = b"INFO: No tasks are running which match the specified criteria.";
+        assert!(process_listed(running));
+        assert!(!process_listed(idle));
     }
 
     #[test]
