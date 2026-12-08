@@ -51,6 +51,7 @@ struct App {
     confirm_delete: Option<String>,
     edit_name: Option<String>,
     edit_text: String,
+    focus_edit: bool,
     last_check: Instant,
 }
 
@@ -88,6 +89,7 @@ impl App {
             confirm_delete: None,
             edit_name: None,
             edit_text: String::new(),
+            focus_edit: false,
             last_check: Instant::now(),
         }
     }
@@ -164,17 +166,20 @@ impl App {
         self.confirm_delete = None;
         self.edit_name = Some(self.profiles[i].name.clone());
         self.edit_text = self.profiles[i].display().to_string();
+        self.focus_edit = true;
     }
 
     fn save_rename(&mut self) {
         let Some(name) = self.edit_name.take() else {
             return;
         };
+        self.focus_edit = false;
         let label = self.edit_text.trim().to_string();
+        let cleared = label.is_empty() || label == name;
         let result = write_label(&name, &label);
         self.reload();
         self.status = match result {
-            Ok(()) if label.is_empty() => format!("Cleared name for {name}."),
+            Ok(()) if cleared => format!("Cleared name for {name}."),
             Ok(()) => format!("Renamed {name} to {label}."),
             Err(e) => format!("could not rename {name}: {e}"),
         };
@@ -195,7 +200,6 @@ impl eframe::App for App {
         let mut rename_idx = None;
         let mut rename_save = false;
         let mut rename_cancel = false;
-        let mut editing_text = self.edit_text.clone();
 
         // Re-check once a second: unlock on exit and save the live login on close.
         if self.last_check.elapsed() >= Duration::from_secs(1) {
@@ -281,11 +285,22 @@ impl eframe::App for App {
                                     ui.vertical(|ui| {
                                         ui.label(egui::RichText::new(p.display()).strong());
                                         if editing {
-                                            ui.add(
-                                                egui::TextEdit::singleline(&mut editing_text)
+                                            let response = ui.add(
+                                                egui::TextEdit::singleline(&mut self.edit_text)
                                                     .desired_width(200.0)
                                                     .hint_text("profile name"),
                                             );
+                                            if self.focus_edit {
+                                                response.request_focus();
+                                                self.focus_edit = false;
+                                            }
+                                            if response.lost_focus()
+                                                && ui.input(|i| {
+                                                    i.key_pressed(egui::Key::Enter)
+                                                })
+                                            {
+                                                rename_save = true;
+                                            }
                                         } else if confirming {
                                             ui.colored_label(
                                                 egui::Color32::from_rgb(220, 96, 96),
@@ -383,22 +398,24 @@ impl eframe::App for App {
             self.managing = !self.managing;
             self.confirm_delete = None;
             self.edit_name = None;
+            self.focus_edit = false;
         }
         if cancel_delete {
             self.confirm_delete = None;
         }
         if rename_cancel {
             self.edit_name = None;
+            self.focus_edit = false;
         }
         if let Some(i) = confirm_idx {
             self.edit_name = None;
+            self.focus_edit = false;
             self.confirm_delete = Some(self.profiles[i].name.clone());
         }
         if let Some(i) = rename_idx {
             self.begin_rename(i);
         }
         if rename_save {
-            self.edit_text = editing_text;
             self.save_rename();
         }
         if let Some(i) = delete_idx {
@@ -816,7 +833,8 @@ fn decode_labels(raw: &str) -> HashMap<String, String> {
 fn write_label(dir_name: &str, label: &str) -> io::Result<()> {
     let mut labels = read_labels();
     let label = label.trim();
-    if label.is_empty() {
+    // A label identical to the folder name is not a rename; drop it instead of echoing it.
+    if label.is_empty() || label == dir_name {
         labels.remove(dir_name);
     } else {
         labels.insert(dir_name.to_string(), label.to_string());
@@ -961,6 +979,21 @@ mod tests {
         let blob = br#"{"token":"...","id_token_email":"me@x.y"}"#;
         assert_eq!(cred_email(blob).as_deref(), Some("me@x.y"));
         assert_eq!(cred_email(b"not json"), None);
+    }
+
+    // Touches the real launcher state; run explicitly with `cargo test -- --ignored`.
+    #[test]
+    #[ignore]
+    fn writes_and_reads_real_labels() {
+        write_label("_selftest", "Work 1").expect("write label");
+        assert_eq!(
+            read_labels().get("_selftest").map(String::as_str),
+            Some("Work 1")
+        );
+        write_label("_selftest", "_selftest").expect("same-as-dir clears");
+        assert!(!read_labels().contains_key("_selftest"));
+        write_label("_selftest", "").expect("clear label");
+        assert!(!read_labels().contains_key("_selftest"));
     }
 
     // Closes a live Antigravity session; run explicitly with `cargo test -- --ignored` while it is open.
