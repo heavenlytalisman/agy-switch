@@ -1,10 +1,10 @@
 [package]
-name = "antigravity-launcher"
+name = "agy-switch"
 version = "0.1.0"
 edition = "2021"
 
 [[bin]]
-name = "antigravity-launcher"
+name = "agy-switch"
 path = "src/main.rs"
 
 [profile.release]

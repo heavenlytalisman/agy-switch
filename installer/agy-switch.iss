@@ -1,21 +1,21 @@
-; Inno Setup script for Antigravity Launcher.
-; Build: ISCC.exe installer\antigravity-launcher.iss  (after `cargo build --release`)
-; Output: dist\AntigravityLauncher-Setup.exe
+; Inno Setup script for agy-switch.
+; Build: ISCC.exe installer\agy-switch.iss  (after `cargo build --release`)
+; Output: dist\agy-switch-Setup.exe
 
-#define MyAppName "Antigravity Launcher"
+#define MyAppName "agy-switch"
 #define MyAppVersion "0.1.0"
-#define MyAppExeName "antigravity-launcher.exe"
+#define MyAppExeName "agy-switch.exe"
 
 [Setup]
 AppId={{8D3F5C1A-4B2E-4F6D-9A7C-1E2B3C4D5E6F}
 AppName={#MyAppName}
 AppVersion={#MyAppVersion}
 AppPublisher=heavenlytalisman
-DefaultDirName={autopf}\AntigravityLauncher
+DefaultDirName={autopf}\agy-switch
 DisableProgramGroupPage=yes
 PrivilegesRequired=lowest
 OutputDir=..\dist
-OutputBaseFilename=AntigravityLauncher-Setup
+OutputBaseFilename=agy-switch-Setup
 Compression=lzma
 SolidCompression=yes
 WizardStyle=modern

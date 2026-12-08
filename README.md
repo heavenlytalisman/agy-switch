@@ -1,4 +1,4 @@
-# Antigravity Launcher
+# agy-switch
 
 <p align="center">
   <strong>Windows profile launcher for Google Antigravity</strong><br />
@@ -15,11 +15,11 @@
 
 ## Overview
 
-Antigravity Launcher is a lightweight native Windows GUI for discovering, organizing, and switching between multiple Antigravity profiles. It does not modify Antigravity itself — it launches your installed `Antigravity.exe` with `--user-data-dir` and snapshots/restores the shared Windows Credential Manager login around each session.
+agy-switch is a lightweight native Windows GUI for discovering, organizing, and switching between multiple Antigravity profiles. It does not modify Antigravity itself — it launches your installed `Antigravity.exe` with `--user-data-dir` and snapshots/restores the shared Windows Credential Manager login around each session.
 
-## What Antigravity Launcher adds
+## What agy-switch adds
 
-Antigravity stores its login in a single shared Windows Credential Manager entry (`gemini:antigravity`), so running multiple profiles without coordination causes accounts to overwrite each other. Antigravity Launcher solves this with:
+Antigravity stores its login in a single shared Windows Credential Manager entry (`gemini:antigravity`), so running multiple profiles without coordination causes accounts to overwrite each other. agy-switch solves this with:
 
 - **Profile discovery**: lists `Antigravity` and `Antigravity<N>` profiles under `%APPDATA%` along with each profile's Google account and saved login status (ignoring unrelated directories like `Antigravity IDE`)
 - **Per-profile login switching**: restores a profile's saved credential snapshot before launch and saves the live credential back when Antigravity exits
@@ -31,13 +31,13 @@ Antigravity stores its login in a single shared Windows Credential Manager entry
 
 ## About
 
-Antigravity Launcher is an independent community project — not affiliated with or endorsed by Google. It wraps the installed Antigravity desktop app with multi-profile launching and credential switching; all app functionality is provided by Antigravity itself.
+agy-switch is an independent community project — not affiliated with or endorsed by Google. It wraps the installed Antigravity desktop app with multi-profile launching and credential switching; all app functionality is provided by Antigravity itself.
 
 ## Install
 
 ### Windows installer
 
-Run `AntigravityLauncher-Setup.exe` (built via Inno Setup). It installs per-user to `%LOCALAPPDATA%\Programs\AntigravityLauncher` without requiring administrator privileges, with an optional desktop shortcut and clean uninstaller.
+Run `agy-switch-Setup.exe` (built via Inno Setup). It installs per-user to `%LOCALAPPDATA%\Programs\agy-switch` without requiring administrator privileges, with an optional desktop shortcut and clean uninstaller.
 
 ### Build from source
 
@@ -45,7 +45,7 @@ Run `AntigravityLauncher-Setup.exe` (built via Inno Setup). It installs per-user
 cargo build --release
 ```
 
-The binary is written to `target\release\antigravity-launcher.exe`.
+The binary is written to `target\release\agy-switch.exe`.
 
 ### Build the installer
 
@@ -53,10 +53,10 @@ Requires [Inno Setup](https://jrsoftware.org/isinfo.php) (`ISCC.exe`):
 
 ```powershell
 cargo build --release
-ISCC.exe installer\antigravity-launcher.iss
+ISCC.exe installer\agy-switch.iss
 ```
 
-The installer is written to `dist\AntigravityLauncher-Setup.exe`.
+The installer is written to `dist\agy-switch-Setup.exe`.
 
 ## Requirements
 

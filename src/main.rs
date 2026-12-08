@@ -1,5 +1,5 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
-// Antigravity profile launcher: lists profiles under %APPDATA%\Antigravity*,
+// agy-switch: lists Antigravity profiles under %APPDATA%\Antigravity*,
 // labels each with its signed-in Google account, and opens the chosen one.
 // GUI only (no console window in release builds).
 // Antigravity keeps its login in one shared Windows Credential Manager entry, so profiles
@@ -13,7 +13,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 struct Profile {
     name: String,
@@ -21,6 +21,7 @@ struct Profile {
     account: String,
     login: Option<String>,
     label: Option<String>,
+    last_used: Option<SystemTime>,
 }
 
 impl Profile {
@@ -246,7 +247,7 @@ impl eframe::App for App {
 
         egui::CentralPanel::default().show(ui, |ui| {
             ui.horizontal(|ui| {
-                ui.label(egui::RichText::new("Antigravity Launcher").heading());
+                ui.label(egui::RichText::new("agy-switch").heading());
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if ui
                         .selectable_label(self.managing, "Manage")
@@ -297,7 +298,20 @@ impl eframe::App for App {
                             .show(ui, |ui| {
                                 ui.horizontal(|ui| {
                                     ui.vertical(|ui| {
-                                        ui.label(egui::RichText::new(p.display()).strong());
+                                        ui.horizontal(|ui| {
+                                            ui.label(egui::RichText::new(p.display()).strong());
+                                            if let Some(last_used) = p.last_used {
+                                                let ago = format_relative_time(
+                                                    last_used,
+                                                    SystemTime::now(),
+                                                );
+                                                ui.label(
+                                                    egui::RichText::new(format!("· {ago}"))
+                                                        .small()
+                                                        .weak(),
+                                                );
+                                            }
+                                        });
                                         if editing {
                                             let response = ui.add(
                                                 egui::TextEdit::singleline(&mut self.edit_text)
@@ -445,7 +459,7 @@ fn run_gui() {
         ..Default::default()
     };
     if let Err(e) = eframe::run_native(
-        "Antigravity Launcher",
+        "agy-switch",
         options,
         Box::new(|_cc| Ok(Box::new(App::new()))),
     ) {
@@ -476,12 +490,14 @@ fn discover_profiles() -> io::Result<Vec<Profile>> {
             .map(|s| s.email.clone())
             .filter(|e| !e.is_empty());
         let label = labels.get(&name).cloned();
+        let last_used = read_last_used(&dir);
         profiles.push(Profile {
             name,
             dir,
             account,
             login,
             label,
+            last_used,
         });
     }
     profiles.sort_by_key(|p| profile_order(&p.name));
@@ -541,6 +557,32 @@ fn remove_profile_data(name: &str) -> io::Result<()> {
 fn read_account(dir: &Path) -> Option<String> {
     let raw = fs::read_to_string(dir.join("app_storage.json")).ok()?;
     account_from_storage(&raw)
+}
+
+fn read_last_used(dir: &Path) -> Option<SystemTime> {
+    const MARKERS: [&str; 4] = [
+        "app_storage.json",
+        "Preferences",
+        "window_state.json",
+        "logs\\main.log",
+    ];
+    MARKERS
+        .iter()
+        .filter_map(|rel| fs::metadata(dir.join(rel)).ok()?.modified().ok())
+        .max()
+}
+
+fn format_relative_time(when: SystemTime, now: SystemTime) -> String {
+    let secs = now.duration_since(when).unwrap_or_default().as_secs();
+    if secs < 60 {
+        "just now".to_string()
+    } else if secs < 3600 {
+        format!("{}m ago", secs / 60)
+    } else if secs < 86400 {
+        format!("{}h ago", secs / 3600)
+    } else {
+        format!("{}d ago", secs / 86400)
+    }
 }
 
 fn account_from_storage(raw: &str) -> Option<String> {
@@ -1194,11 +1236,38 @@ mod tests {
             account: String::new(),
             login: None,
             label: None,
+            last_used: None,
         };
         assert_eq!(next_profile_name(&[mk("Antigravity")]), "Antigravity2");
         assert_eq!(
             next_profile_name(&[mk("Antigravity"), mk("Antigravity2"), mk("Antigravity7")]),
             "Antigravity8"
+        );
+    }
+
+    #[test]
+    fn formats_relative_time() {
+        let now = SystemTime::UNIX_EPOCH + Duration::from_secs(10 * 86400);
+        assert_eq!(format_relative_time(now, now), "just now");
+        assert_eq!(
+            format_relative_time(now + Duration::from_secs(30), now),
+            "just now"
+        );
+        assert_eq!(
+            format_relative_time(now - Duration::from_secs(59), now),
+            "just now"
+        );
+        assert_eq!(
+            format_relative_time(now - Duration::from_secs(5 * 60), now),
+            "5m ago"
+        );
+        assert_eq!(
+            format_relative_time(now - Duration::from_secs(3 * 3600), now),
+            "3h ago"
+        );
+        assert_eq!(
+            format_relative_time(now - Duration::from_secs(4 * 86400), now),
+            "4d ago"
         );
     }
 }
