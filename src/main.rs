@@ -74,6 +74,24 @@ struct App {
 
 impl App {
     fn new() -> Self {
+        let running = antigravity_running();
+        let mut active = None;
+        let mut saw_running = false;
+        let mut save_error = None;
+        // A launch can outlive this window; keep active.txt while still running,
+        // and snapshot + clear it BEFORE discovering profiles if Antigravity has exited.
+        if let Some(name) = peek_active() {
+            if running {
+                active = Some(name);
+                saw_running = true;
+            } else {
+                clear_active();
+                if let Err(e) = snapshot_live_credential(&name) {
+                    save_error = Some(format!("could not save login for {name}: {e}"));
+                }
+            }
+        }
+
         let (profiles, mut status) = match discover_profiles() {
             Ok(p) if p.is_empty() => (p, "No profiles found. Use 'New profile'.".to_string()),
             Ok(p) => {
@@ -82,18 +100,8 @@ impl App {
             }
             Err(e) => (Vec::new(), format!("error: {e}")),
         };
-
-        let running = antigravity_running();
-        let mut active = None;
-        let mut saw_running = false;
-        // A launch can outlive this window; if Antigravity has since exited, save now.
-        if let Some(name) = take_active() {
-            if running {
-                active = Some(name);
-                saw_running = true;
-            } else if let Err(e) = snapshot_live_credential(&name) {
-                status = format!("could not save login for {name}: {e}");
-            }
+        if let Some(err) = save_error {
+            status = err;
         }
 
         Self {
@@ -231,6 +239,7 @@ impl eframe::App for App {
         let mut do_new = false;
         let mut toggle_manage = false;
         let mut do_close_all = false;
+        let mut cancel_switch = false;
         let mut confirm_idx = None;
         let mut cancel_delete = false;
         let mut delete_idx = None;
@@ -300,12 +309,22 @@ impl eframe::App for App {
 
             if self.running {
                 ui.horizontal(|ui| {
-                    ui.colored_label(
-                        egui::Color32::from_rgb(224, 168, 74),
-                        "Antigravity is running — close it before opening another profile.",
-                    );
-                    if ui.button("Close all").clicked() {
-                        do_close_all = true;
+                    if self.pending_switch.is_some() {
+                        ui.colored_label(
+                            egui::Color32::from_rgb(224, 168, 74),
+                            "Switching profile — waiting for Antigravity to close…",
+                        );
+                        if ui.button("Cancel").clicked() {
+                            cancel_switch = true;
+                        }
+                    } else {
+                        ui.colored_label(
+                            egui::Color32::from_rgb(224, 168, 74),
+                            "Antigravity is running — click Switch on a profile, or close all.",
+                        );
+                        if ui.button("Close all").clicked() {
+                            do_close_all = true;
+                        }
                     }
                 });
                 ui.add_space(6.0);
@@ -449,6 +468,10 @@ impl eframe::App for App {
             ui.label(egui::RichText::new(&self.status).small().weak());
         });
 
+        if cancel_switch {
+            self.pending_switch = None;
+            self.status = "Switch cancelled.".to_string();
+        }
         if do_close_all {
             self.pending_switch = None;
             let n = close_all_antigravity();
@@ -663,16 +686,15 @@ fn json_string_value(raw: &str, quoted_key: &str) -> Option<String> {
     Some(value[..end].to_string())
 }
 
-fn app_exe() -> PathBuf {
-    let local = env::var("LOCALAPPDATA").unwrap_or_default();
-    PathBuf::from(local)
+fn require_exe() -> io::Result<PathBuf> {
+    let local = env::var("LOCALAPPDATA")
+        .ok()
+        .filter(|v| !v.is_empty())
+        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "LOCALAPPDATA not set"))?;
+    let exe = PathBuf::from(local)
         .join("Programs")
         .join("Antigravity")
-        .join("Antigravity.exe")
-}
-
-fn require_exe() -> io::Result<PathBuf> {
-    let exe = app_exe();
+        .join("Antigravity.exe");
     if exe.exists() {
         Ok(exe)
     } else {
@@ -1035,8 +1057,9 @@ fn should_clear_live_for_unsaved(profile_account: &str, live: Option<&Snapshot>)
     snap.email.is_empty() || !snap.email.eq_ignore_ascii_case(profile_account)
 }
 
-fn state_dir() -> PathBuf {
-    PathBuf::from(env::var("LOCALAPPDATA").unwrap_or_default()).join("AntigravityLauncher")
+fn state_dir() -> Option<PathBuf> {
+    let local = env::var("LOCALAPPDATA").ok().filter(|v| !v.is_empty())?;
+    Some(PathBuf::from(local).join("AntigravityLauncher"))
 }
 
 // Per-profile snapshots live in Windows Credential Manager (DPAPI-encrypted),
@@ -1045,12 +1068,14 @@ fn snapshot_target(profile: &str) -> String {
     format!("antigravity-launcher:{profile}")
 }
 
-fn legacy_snapshot_file(profile: &str) -> PathBuf {
-    state_dir().join("credentials").join(format!("{profile}.cred"))
+fn legacy_snapshot_file(profile: &str) -> Option<PathBuf> {
+    Some(state_dir()?.join("credentials").join(format!("{profile}.cred")))
 }
 
 fn remove_legacy_snapshot(profile: &str) {
-    let file = legacy_snapshot_file(profile);
+    let Some(file) = legacy_snapshot_file(profile) else {
+        return;
+    };
     let _ = fs::remove_file(&file);
     if let Some(dir) = file.parent() {
         let _ = fs::remove_dir(dir);
@@ -1058,12 +1083,13 @@ fn remove_legacy_snapshot(profile: &str) {
 }
 
 // Display names live in the launcher's own state, so a rename never moves profile data.
-fn labels_file() -> PathBuf {
-    state_dir().join("labels.txt")
+fn labels_file() -> Option<PathBuf> {
+    Some(state_dir()?.join("labels.txt"))
 }
 
 fn read_labels() -> HashMap<String, String> {
-    fs::read_to_string(labels_file())
+    labels_file()
+        .and_then(|path| fs::read_to_string(path).ok())
         .map(|raw| decode_labels(&raw))
         .unwrap_or_default()
 }
@@ -1097,6 +1123,8 @@ fn sanitize_label(label: &str) -> String {
 }
 
 fn write_label(dir_name: &str, label: &str) -> io::Result<()> {
+    let dir = state_dir()
+        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "LOCALAPPDATA not set"))?;
     let mut labels = read_labels();
     let label = sanitize_label(label);
     // A label identical to the folder name is not a rename; drop it instead of echoing it.
@@ -1105,8 +1133,8 @@ fn write_label(dir_name: &str, label: &str) -> io::Result<()> {
     } else {
         labels.insert(dir_name.to_string(), label);
     }
-    fs::create_dir_all(state_dir())?;
-    fs::write(labels_file(), encode_labels(&labels))
+    fs::create_dir_all(&dir)?;
+    fs::write(dir.join("labels.txt"), encode_labels(&labels))
 }
 
 #[cfg(test)]
@@ -1141,7 +1169,8 @@ fn read_snapshot(profile: &str) -> Option<Snapshot> {
         return Some(snap);
     }
     // One-time migration from legacy plaintext .cred files into Windows Credential Manager.
-    let snap = decode_snapshot(&fs::read(legacy_snapshot_file(profile)).ok()?)?;
+    let legacy = legacy_snapshot_file(profile)?;
+    let snap = decode_snapshot(&fs::read(legacy).ok()?)?;
     if cred_write_target(&target, &snap) {
         remove_legacy_snapshot(profile);
     }
@@ -1174,21 +1203,24 @@ fn restore_snapshot(profile: &str) -> bool {
 }
 
 // Remembers a launch that may outlive this window, so its login still gets saved.
-fn active_file() -> PathBuf {
-    state_dir().join("active.txt")
+fn active_file() -> Option<PathBuf> {
+    Some(state_dir()?.join("active.txt"))
 }
 
 fn set_active(profile: &str) {
-    let _ = fs::create_dir_all(state_dir()).and_then(|_| fs::write(active_file(), profile));
+    if let Some(dir) = state_dir() {
+        let _ = fs::create_dir_all(&dir).and_then(|_| fs::write(dir.join("active.txt"), profile));
+    }
 }
 
 fn clear_active() {
-    let _ = fs::remove_file(active_file());
+    if let Some(path) = active_file() {
+        let _ = fs::remove_file(path);
+    }
 }
 
-fn take_active() -> Option<String> {
-    let name = fs::read_to_string(active_file()).ok()?.trim().to_string();
-    let _ = fs::remove_file(active_file());
+fn peek_active() -> Option<String> {
+    let name = fs::read_to_string(active_file()?).ok()?.trim().to_string();
     is_launchable(&name).then_some(name)
 }
 
