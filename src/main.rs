@@ -4,7 +4,8 @@
 // GUI only (no console window in release builds).
 // Antigravity keeps its login in one shared Windows Credential Manager entry, so profiles
 // are launched one at a time and the entry is snapshotted/restored per profile: on close the
-// live token is saved to <profile>.cred, and on launch that profile's token is restored.
+// live token is saved to Windows Credential Manager (antigravity-launcher:<profile>), and on
+// launch that profile's token is restored.
 use std::collections::HashMap;
 use std::env;
 use std::fs;
@@ -33,6 +34,16 @@ struct Snapshot {
     user: String,
     email: String,
     blob: Vec<u8>,
+}
+
+impl Drop for Snapshot {
+    fn drop(&mut self) {
+        for b in &mut self.blob {
+            // SAFETY: `b` is a valid mutable reference to an initialized byte in `self.blob`.
+            unsafe { std::ptr::write_volatile(b, 0) };
+        }
+        std::sync::atomic::compiler_fence(Ordering::SeqCst);
+    }
 }
 
 fn main() {
@@ -112,6 +123,9 @@ impl App {
         }
         let name = self.profiles[i].name.clone();
         let restored = restore_snapshot(&name);
+        if !restored && should_clear_live_for_unsaved(&self.profiles[i].account, cred_read().as_ref()) {
+            clear_live_credential();
+        }
         let p = &self.profiles[i];
         self.status = match launch(p) {
             Ok(()) => {
@@ -174,7 +188,7 @@ impl App {
             return;
         };
         self.focus_edit = false;
-        let label = self.edit_text.trim().to_string();
+        let label = sanitize_label(&self.edit_text);
         let cleared = label.is_empty() || label == name;
         let result = write_label(&name, &label);
         self.reload();
@@ -459,7 +473,7 @@ fn discover_profiles() -> io::Result<Vec<Profile>> {
         let dir = entry.path();
         let account = read_account(&dir).unwrap_or_else(|| "(not signed in)".to_string());
         let login = read_snapshot(&name)
-            .map(|s| s.email)
+            .map(|s| s.email.clone())
             .filter(|e| !e.is_empty());
         let label = labels.get(&name).cloned();
         profiles.push(Profile {
@@ -508,10 +522,19 @@ fn remove_profile_data(name: &str) -> io::Result<()> {
     let dir = profile_dir(name).ok_or_else(|| {
         io::Error::new(io::ErrorKind::InvalidInput, "invalid profile name")
     })?;
-    if dir.exists() {
-        fs::remove_dir_all(&dir)?;
+    match fs::symlink_metadata(&dir) {
+        Ok(meta) if meta.file_type().is_symlink() => {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "refusing to delete symlinked profile directory",
+            ));
+        }
+        Ok(_) => fs::remove_dir_all(&dir)?,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e),
     }
-    let _ = fs::remove_file(snapshot_file(name));
+    delete_snapshot(name);
+    let _ = write_label(name, "");
     Ok(())
 }
 
@@ -532,8 +555,8 @@ fn cred_email(blob: &[u8]) -> Option<String> {
 // Pulls one string value out of flat JSON without pulling in a JSON crate.
 fn json_string_value(raw: &str, quoted_key: &str) -> Option<String> {
     let after_key = &raw[raw.find(quoted_key)? + quoted_key.len()..];
-    let after_colon = &after_key[after_key.find(':')? + 1..];
-    let value = &after_colon[after_colon.find('"')? + 1..];
+    let after_colon = after_key[after_key.find(':')? + 1..].trim_start();
+    let value = after_colon.strip_prefix('"')?;
     let end = value.find('"')?;
     Some(value[..end].to_string())
 }
@@ -558,12 +581,17 @@ fn require_exe() -> io::Result<PathBuf> {
     }
 }
 
+fn tasklist_exe() -> PathBuf {
+    let root = env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".to_string());
+    PathBuf::from(root).join("System32").join("tasklist.exe")
+}
+
 // True when any Antigravity.exe image is running. Every profile shares one Windows
 // Credential Manager login, so running two at once makes them overwrite each other's account.
 fn antigravity_running() -> bool {
     use std::os::windows::process::CommandExt;
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    Command::new("tasklist")
+    Command::new(tasklist_exe())
         .args(["/FI", "IMAGENAME eq Antigravity.exe", "/NH"])
         .creation_flags(CREATE_NO_WINDOW)
         .output()
@@ -680,6 +708,8 @@ fn create_new_profile(profiles: &[Profile]) -> io::Result<String> {
         .map_err(|_| io::Error::new(io::ErrorKind::NotFound, "APPDATA not set"))?;
     let name = next_profile_name(profiles);
     let dir = PathBuf::from(appdata).join(&name);
+    // Clear any leftover live login so the new profile starts signed out.
+    clear_live_credential();
     Command::new(&exe)
         .arg(format!("--user-data-dir={}", dir.display()))
         .spawn()?;
@@ -719,6 +749,7 @@ struct CredentialW {
 extern "system" {
     fn CredReadW(target: *const u16, type_: u32, flags: u32, out: *mut *mut CredentialW) -> i32;
     fn CredWriteW(cred: *const CredentialW, flags: u32) -> i32;
+    fn CredDeleteW(target: *const u16, type_: u32, flags: u32) -> i32;
     fn CredFree(ptr: *mut core::ffi::c_void);
 }
 
@@ -740,8 +771,8 @@ fn from_wide(ptr: *const u16) -> String {
     }
 }
 
-fn cred_read() -> Option<Snapshot> {
-    let target = to_wide(CRED_TARGET);
+fn cred_read_target(target_name: &str) -> Option<Snapshot> {
+    let target = to_wide(target_name);
     let mut ptr: *mut CredentialW = std::ptr::null_mut();
     // SAFETY: CredReadW allocates; CredFree releases it before returning.
     unsafe {
@@ -750,7 +781,11 @@ fn cred_read() -> Option<Snapshot> {
         }
         let c = &*ptr;
         let user = from_wide(c.user_name);
-        let blob = std::slice::from_raw_parts(c.blob, c.blob_size as usize).to_vec();
+        let blob = if c.blob.is_null() || c.blob_size == 0 {
+            Vec::new()
+        } else {
+            std::slice::from_raw_parts(c.blob, c.blob_size as usize).to_vec()
+        };
         CredFree(ptr as *mut core::ffi::c_void);
         Some(Snapshot {
             user,
@@ -760,34 +795,83 @@ fn cred_read() -> Option<Snapshot> {
     }
 }
 
-fn cred_write(snap: &Snapshot) -> bool {
-    let mut target = to_wide(CRED_TARGET);
+fn cred_write_target(target_name: &str, snap: &Snapshot) -> bool {
+    let mut target = to_wide(target_name);
     let mut user = to_wide(&snap.user);
-    let mut blob = snap.blob.clone();
+    let Ok(blob_size) = u32::try_from(snap.blob.len()) else {
+        return false;
+    };
+    let blob_ptr = if snap.blob.is_empty() {
+        std::ptr::null_mut()
+    } else {
+        // CredWriteW only reads CredentialBlob; casting avoids cloning secret bytes.
+        snap.blob.as_ptr() as *mut u8
+    };
     let cred = CredentialW {
         flags: 0,
         type_: CRED_TYPE_GENERIC,
         target_name: target.as_mut_ptr(),
         comment: std::ptr::null_mut(),
         last_written: FileTime { low: 0, high: 0 },
-        blob_size: blob.len() as u32,
-        blob: blob.as_mut_ptr(),
+        blob_size,
+        blob: blob_ptr,
         persist: CRED_PERSIST_LOCAL_MACHINE,
         attribute_count: 0,
         attributes: std::ptr::null_mut(),
         target_alias: std::ptr::null_mut(),
         user_name: user.as_mut_ptr(),
     };
-    // SAFETY: buffers stay alive for the call; CredWriteW copies the data.
+    // SAFETY: buffers stay alive for the call; CredWriteW copies the data without mutating it.
     unsafe { CredWriteW(&cred, 0) != 0 }
+}
+
+fn cred_delete_target(target_name: &str) -> bool {
+    let target = to_wide(target_name);
+    // SAFETY: NUL-terminated UTF-16 target name.
+    unsafe { CredDeleteW(target.as_ptr(), CRED_TYPE_GENERIC, 0) != 0 }
+}
+
+fn cred_read() -> Option<Snapshot> {
+    cred_read_target(CRED_TARGET)
+}
+
+fn cred_write(snap: &Snapshot) -> bool {
+    cred_write_target(CRED_TARGET, snap)
+}
+
+fn clear_live_credential() {
+    let _ = cred_delete_target(CRED_TARGET);
+}
+
+// Clear the shared live credential before opening an unsaved profile unless it already
+// belongs to that same account (first-time launch of an existing signed-in profile).
+fn should_clear_live_for_unsaved(profile_account: &str, live: Option<&Snapshot>) -> bool {
+    let Some(snap) = live else {
+        return false;
+    };
+    snap.email.is_empty() || !snap.email.eq_ignore_ascii_case(profile_account)
 }
 
 fn state_dir() -> PathBuf {
     PathBuf::from(env::var("LOCALAPPDATA").unwrap_or_default()).join("AntigravityLauncher")
 }
 
-fn snapshot_file(profile: &str) -> PathBuf {
+// Per-profile snapshots live in Windows Credential Manager (DPAPI-encrypted),
+// using our own prefix so Antigravity never enumerates them as its live credential.
+fn snapshot_target(profile: &str) -> String {
+    format!("antigravity-launcher:{profile}")
+}
+
+fn legacy_snapshot_file(profile: &str) -> PathBuf {
     state_dir().join("credentials").join(format!("{profile}.cred"))
+}
+
+fn remove_legacy_snapshot(profile: &str) {
+    let file = legacy_snapshot_file(profile);
+    let _ = fs::remove_file(&file);
+    if let Some(dir) = file.parent() {
+        let _ = fs::remove_dir(dir);
+    }
 }
 
 // Display names live in the launcher's own state, so a rename never moves profile data.
@@ -825,19 +909,24 @@ fn decode_labels(raw: &str) -> HashMap<String, String> {
         .collect()
 }
 
+fn sanitize_label(label: &str) -> String {
+    label.replace(['\r', '\n'], " ").trim().to_string()
+}
+
 fn write_label(dir_name: &str, label: &str) -> io::Result<()> {
     let mut labels = read_labels();
-    let label = label.trim();
+    let label = sanitize_label(label);
     // A label identical to the folder name is not a rename; drop it instead of echoing it.
     if label.is_empty() || label == dir_name {
         labels.remove(dir_name);
     } else {
-        labels.insert(dir_name.to_string(), label.to_string());
+        labels.insert(dir_name.to_string(), label);
     }
     fs::create_dir_all(state_dir())?;
     fs::write(labels_file(), encode_labels(&labels))
 }
 
+#[cfg(test)]
 fn encode_snapshot(snap: &Snapshot) -> Vec<u8> {
     let mut data = Vec::new();
     data.extend_from_slice(snap.user.as_bytes());
@@ -864,15 +953,31 @@ fn decode_snapshot(data: &[u8]) -> Option<Snapshot> {
 }
 
 fn read_snapshot(profile: &str) -> Option<Snapshot> {
-    decode_snapshot(&fs::read(snapshot_file(profile)).ok()?)
+    let target = snapshot_target(profile);
+    if let Some(snap) = cred_read_target(&target).filter(|s| !s.blob.is_empty()) {
+        return Some(snap);
+    }
+    // One-time migration from legacy plaintext .cred files into Windows Credential Manager.
+    let snap = decode_snapshot(&fs::read(legacy_snapshot_file(profile)).ok()?)?;
+    if cred_write_target(&target, &snap) {
+        remove_legacy_snapshot(profile);
+    }
+    Some(snap)
 }
 
 fn write_snapshot(profile: &str, snap: &Snapshot) -> io::Result<()> {
-    let file = snapshot_file(profile);
-    if let Some(dir) = file.parent() {
-        fs::create_dir_all(dir)?;
+    if !cred_write_target(&snapshot_target(profile), snap) {
+        return Err(io::Error::other(
+            "failed to save credential to Windows Credential Manager",
+        ));
     }
-    fs::write(file, encode_snapshot(snap))
+    remove_legacy_snapshot(profile);
+    Ok(())
+}
+
+fn delete_snapshot(profile: &str) {
+    let _ = cred_delete_target(&snapshot_target(profile));
+    remove_legacy_snapshot(profile);
 }
 
 fn snapshot_live_credential(profile: &str) -> io::Result<()> {
@@ -901,7 +1006,7 @@ fn clear_active() {
 fn take_active() -> Option<String> {
     let name = fs::read_to_string(active_file()).ok()?.trim().to_string();
     let _ = fs::remove_file(active_file());
-    (!name.is_empty()).then_some(name)
+    is_launchable(&name).then_some(name)
 }
 
 #[cfg(test)]
@@ -920,6 +1025,24 @@ mod tests {
             account_from_storage(r#"{"agy.onboarding.lastLoginUsername": "x@y.z"}"#).as_deref(),
             Some("x@y.z")
         );
+        assert_eq!(
+            account_from_storage(r#"{"agy.onboarding.lastLoginUsername": null, "other": "val"}"#),
+            None
+        );
+    }
+
+    #[test]
+    fn clears_foreign_live_credential_for_unsaved_profile() {
+        let live_a = Snapshot {
+            user: "antigravity".to_string(),
+            email: "a@example.com".to_string(),
+            blob: b"tok".to_vec(),
+        };
+        assert!(!should_clear_live_for_unsaved("a@example.com", Some(&live_a)));
+        assert!(!should_clear_live_for_unsaved("A@EXAMPLE.COM", Some(&live_a)));
+        assert!(should_clear_live_for_unsaved("b@example.com", Some(&live_a)));
+        assert!(should_clear_live_for_unsaved("(not signed in)", Some(&live_a)));
+        assert!(!should_clear_live_for_unsaved("b@example.com", None));
     }
 
     #[test]
@@ -1017,7 +1140,7 @@ mod tests {
         assert_eq!(read_snapshot(profile).expect("read snapshot").blob, snap.blob);
         assert!(restore_snapshot(profile), "restore snapshot");
         assert_eq!(cred_read().expect("reread").blob, snap.blob);
-        let _ = fs::remove_file(snapshot_file(profile));
+        delete_snapshot(profile);
     }
 
     #[test]
@@ -1031,6 +1154,7 @@ mod tests {
         assert_eq!(parsed.get("A").map(String::as_str), Some("one"));
         assert_eq!(parsed.get("B").map(String::as_str), Some("two words"));
         assert_eq!(parsed.len(), 2);
+        assert_eq!(sanitize_label("  Work\nAntigravity3=Evil\r\n "), "Work Antigravity3=Evil");
     }
 
     #[test]
@@ -1059,7 +1183,7 @@ mod tests {
         .expect("write snapshot");
         remove_profile_data(name).expect("delete profile");
         assert!(!dir.exists(), "profile dir removed");
-        assert!(!snapshot_file(name).exists(), "snapshot removed");
+        assert!(read_snapshot(name).is_none(), "snapshot removed");
     }
 
     #[test]

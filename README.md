@@ -68,16 +68,16 @@ The installer is written to `dist\AntigravityLauncher-Setup.exe`.
 ## How it works
 
 1. Scans `%APPDATA%` for `Antigravity` and `Antigravity<N>` folders, reading `app_storage.json` for each account and `%LOCALAPPDATA%\AntigravityLauncher\labels.txt` for custom labels
-2. On **Open**, checks that no `Antigravity.exe` process is running, restores `%LOCALAPPDATA%\AntigravityLauncher\credentials\<profile>.cred` into Windows Credential Manager (`gemini:antigravity`), and spawns `Antigravity.exe --user-data-dir=<profile_dir>`
+2. On **Open**, checks that no `Antigravity.exe` process is running, restores the profile's saved Windows Credential Manager entry (`antigravity-launcher:<profile>`) into `gemini:antigravity`, and spawns `Antigravity.exe --user-data-dir=<profile_dir>`
 3. Polls once per second while Antigravity is running and records the active profile in `active.txt`
-4. When Antigravity closes (or on the next launcher launch if the launcher exited first), snapshots the live `gemini:antigravity` credential back to `<profile>.cred`
+4. When Antigravity closes (or on the next launcher launch if the launcher exited first), snapshots the live `gemini:antigravity` credential back to `antigravity-launcher:<profile>`
 5. **Close all** enumerates visible `Antigravity.exe` windows and posts `WM_CLOSE` so Antigravity exits cleanly
 
 ## Data & security
 
 - Profile data stays in `%APPDATA%\Antigravity*` — untouched unless you explicitly delete a profile
-- Launcher state (labels, active session marker, and credential snapshots) is stored in `%LOCALAPPDATA%\AntigravityLauncher\`
-- Credential snapshots (`credentials\<profile>.cred`) store the raw `gemini:antigravity` credential blob on disk under your Windows user profile; keep your Windows account protected
+- Launcher state (custom labels and active session marker) is stored in `%LOCALAPPDATA%\AntigravityLauncher\`
+- Per-profile credential snapshots are stored in Windows Credential Manager (`antigravity-launcher:<profile>`, encrypted by Windows DPAPI) — raw tokens are not written to plaintext files on disk, and legacy `.cred` files are migrated and deleted automatically
 - The launcher makes no network requests and never intercepts or proxies Antigravity traffic
 
 ## Platform support
