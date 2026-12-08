@@ -37,6 +37,7 @@ struct App {
     running: bool,
     saw_running: bool,
     active: Option<String>,
+    confirm_delete: Option<String>,
     last_check: Instant,
 }
 
@@ -70,6 +71,7 @@ impl App {
             running,
             saw_running,
             active,
+            confirm_delete: None,
             last_check: Instant::now(),
         }
     }
@@ -126,6 +128,21 @@ impl App {
         self.reload();
         self.status = msg;
     }
+
+    fn delete_profile(&mut self, name: &str) {
+        self.confirm_delete = None;
+        if antigravity_running() {
+            self.running = true;
+            self.status = "Close Antigravity before deleting a profile.".to_string();
+            return;
+        }
+        let result = remove_profile_data(name);
+        self.reload();
+        self.status = match result {
+            Ok(()) => format!("Deleted {name}."),
+            Err(e) => format!("could not delete {name}: {e}"),
+        };
+    }
 }
 
 impl eframe::App for App {
@@ -134,6 +151,9 @@ impl eframe::App for App {
         let mut open_idx = None;
         let mut do_refresh = false;
         let mut do_new = false;
+        let mut confirm_idx = None;
+        let mut cancel_delete = false;
+        let mut delete_idx = None;
 
         // Re-check once a second: unlock on exit and save the live login on close.
         if self.last_check.elapsed() >= Duration::from_secs(1) {
@@ -199,34 +219,60 @@ impl eframe::App for App {
                         return;
                     }
                     for (i, p) in self.profiles.iter().enumerate() {
+                        let confirming = self.confirm_delete.as_deref() == Some(p.name.as_str());
                         egui::Frame::group(ui.style())
                             .inner_margin(egui::Margin::symmetric(10, 8))
                             .show(ui, |ui| {
                                 ui.horizontal(|ui| {
                                     ui.vertical(|ui| {
                                         ui.label(egui::RichText::new(&p.name).strong());
-                                        ui.label(
-                                            egui::RichText::new(format!(
-                                                "{}  ·  login: {}",
-                                                p.account,
-                                                p.login.as_deref().unwrap_or("not saved")
-                                            ))
-                                            .monospace()
-                                            .weak(),
-                                        );
+                                        if confirming {
+                                            ui.colored_label(
+                                                egui::Color32::from_rgb(220, 96, 96),
+                                                "Delete this profile and its saved data?",
+                                            );
+                                        } else {
+                                            ui.label(
+                                                egui::RichText::new(format!(
+                                                    "{}  ·  login: {}",
+                                                    p.account,
+                                                    p.login.as_deref().unwrap_or("not saved")
+                                                ))
+                                                .monospace()
+                                                .weak(),
+                                            );
+                                        }
                                     });
                                     ui.with_layout(
                                         egui::Layout::right_to_left(egui::Align::Center),
                                         |ui| {
-                                            if ui
-                                                .add_enabled(
-                                                    can_launch,
-                                                    egui::Button::new("Open")
-                                                        .min_size(egui::vec2(72.0, 28.0)),
-                                                )
-                                                .clicked()
-                                            {
-                                                open_idx = Some(i);
+                                            if confirming {
+                                                if ui.button("Delete").clicked() {
+                                                    delete_idx = Some(i);
+                                                }
+                                                if ui.button("Cancel").clicked() {
+                                                    cancel_delete = true;
+                                                }
+                                            } else {
+                                                if ui
+                                                    .add_enabled(
+                                                        can_launch,
+                                                        egui::Button::new("Open")
+                                                            .min_size(egui::vec2(72.0, 28.0)),
+                                                    )
+                                                    .clicked()
+                                                {
+                                                    open_idx = Some(i);
+                                                }
+                                                if ui
+                                                    .add_enabled(
+                                                        can_launch,
+                                                        egui::Button::new("Delete"),
+                                                    )
+                                                    .clicked()
+                                                {
+                                                    confirm_idx = Some(i);
+                                                }
                                             }
                                         },
                                     );
@@ -245,6 +291,16 @@ impl eframe::App for App {
         }
         if do_new {
             self.new_profile();
+        }
+        if cancel_delete {
+            self.confirm_delete = None;
+        }
+        if let Some(i) = confirm_idx {
+            self.confirm_delete = Some(self.profiles[i].name.clone());
+        }
+        if let Some(i) = delete_idx {
+            let name = self.profiles[i].name.clone();
+            self.delete_profile(&name);
         }
         if let Some(i) = open_idx {
             self.open(i);
@@ -319,6 +375,26 @@ fn profile_order(name: &str) -> (u8, u32) {
             .unwrap_or(u32::MAX);
         (1, n)
     }
+}
+
+// Resolves a profile's data dir, refusing anything but a plain "Antigravity" / "Antigravity<N>"
+// name so deletion can never walk outside %APPDATA%.
+fn profile_dir(name: &str) -> Option<PathBuf> {
+    if !is_launchable(name) {
+        return None;
+    }
+    Some(PathBuf::from(env::var("APPDATA").ok()?).join(name))
+}
+
+fn remove_profile_data(name: &str) -> io::Result<()> {
+    let dir = profile_dir(name).ok_or_else(|| {
+        io::Error::new(io::ErrorKind::InvalidInput, "invalid profile name")
+    })?;
+    if dir.exists() {
+        fs::remove_dir_all(&dir)?;
+    }
+    let _ = fs::remove_file(snapshot_file(name));
+    Ok(())
 }
 
 fn read_account(dir: &Path) -> Option<String> {
@@ -662,6 +738,35 @@ mod tests {
         assert!(restore_snapshot(profile), "restore snapshot");
         assert_eq!(cred_read().expect("reread").blob, snap.blob);
         let _ = fs::remove_file(snapshot_file(profile));
+    }
+
+    #[test]
+    fn rejects_unsafe_profile_paths() {
+        for name in ["..", ".", "Antigravity IDE", "Antigravity/..", "Other"] {
+            assert!(profile_dir(name).is_none(), "{name} must be rejected");
+        }
+    }
+
+    // Touches the real APPDATA; run explicitly with `cargo test -- --ignored`.
+    #[test]
+    #[ignore]
+    fn deletes_a_fake_profile() {
+        let name = "Antigravity999";
+        let dir = profile_dir(name).expect("APPDATA set");
+        fs::create_dir_all(&dir).expect("create fake profile");
+        fs::write(dir.join("junk.txt"), b"x").expect("write file");
+        write_snapshot(
+            name,
+            &Snapshot {
+                user: "antigravity".to_string(),
+                email: "a@b.c".to_string(),
+                blob: b"blob".to_vec(),
+            },
+        )
+        .expect("write snapshot");
+        remove_profile_data(name).expect("delete profile");
+        assert!(!dir.exists(), "profile dir removed");
+        assert!(!snapshot_file(name).exists(), "snapshot removed");
     }
 
     #[test]
