@@ -1,0 +1,97 @@
+# Antigravity Launcher
+
+<p align="center">
+  <strong>Windows profile launcher for Google Antigravity</strong><br />
+  Built with Rust & <code>eframe</code> · Native GUI with per-profile login switching
+</p>
+
+<p align="center">
+  <img alt="Platform" src="https://img.shields.io/badge/Platform-Windows%20x64-171513.svg" />
+  <img alt="Rust" src="https://img.shields.io/badge/Rust-2021-171513.svg" />
+  <img alt="eframe" src="https://img.shields.io/badge/eframe-0.38-171513.svg" />
+</p>
+
+---
+
+## Overview
+
+Antigravity Launcher is a lightweight native Windows GUI for discovering, organizing, and switching between multiple Antigravity profiles. It does not modify Antigravity itself — it launches your installed `Antigravity.exe` with `--user-data-dir` and snapshots/restores the shared Windows Credential Manager login around each session.
+
+## What Antigravity Launcher adds
+
+Antigravity stores its login in a single shared Windows Credential Manager entry (`gemini:antigravity`), so running multiple profiles without coordination causes accounts to overwrite each other. Antigravity Launcher solves this with:
+
+- **Profile discovery**: lists `Antigravity` and `Antigravity<N>` profiles under `%APPDATA%` along with each profile's Google account and saved login status (ignoring unrelated directories like `Antigravity IDE`)
+- **Per-profile login switching**: restores a profile's saved credential snapshot before launch and saves the live credential back when Antigravity exits
+- **Single-instance guard**: prevents launching a second profile while `Antigravity.exe` is running
+- **Graceful close**: **Close all** sends `WM_CLOSE` to visible Antigravity windows for an orderly exit instead of force-killing
+- **Crash & restart resilience**: tracks the active profile on disk so its login is still snapshotted on the next launcher startup if the launcher was closed while Antigravity was running
+- **Manage mode**: create new profiles (`Antigravity<N+1>`), assign custom display labels without moving data directories, and delete profiles with inline confirmation
+- **GUI-only release build**: single native binary with no console window and a per-user Inno Setup installer
+
+## About
+
+Antigravity Launcher is an independent community project — not affiliated with or endorsed by Google. It wraps the installed Antigravity desktop app with multi-profile launching and credential switching; all app functionality is provided by Antigravity itself.
+
+## Install
+
+### Windows installer
+
+Run `AntigravityLauncher-Setup.exe` (built via Inno Setup). It installs per-user to `%LOCALAPPDATA%\Programs\AntigravityLauncher` without requiring administrator privileges, with an optional desktop shortcut and clean uninstaller.
+
+### Build from source
+
+```powershell
+cargo build --release
+```
+
+The binary is written to `target\release\antigravity-launcher.exe`.
+
+### Build the installer
+
+Requires [Inno Setup](https://jrsoftware.org/isinfo.php) (`ISCC.exe`):
+
+```powershell
+cargo build --release
+ISCC.exe installer\antigravity-launcher.iss
+```
+
+The installer is written to `dist\AntigravityLauncher-Setup.exe`.
+
+## Requirements
+
+- Windows (x64)
+- Antigravity installed at `%LOCALAPPDATA%\Programs\Antigravity\Antigravity.exe`
+- Rust toolchain (only to build from source)
+- Inno Setup (only to build the installer)
+
+## How it works
+
+1. Scans `%APPDATA%` for `Antigravity` and `Antigravity<N>` folders, reading `app_storage.json` for each account and `%LOCALAPPDATA%\AntigravityLauncher\labels.txt` for custom labels
+2. On **Open**, checks that no `Antigravity.exe` process is running, restores `%LOCALAPPDATA%\AntigravityLauncher\credentials\<profile>.cred` into Windows Credential Manager (`gemini:antigravity`), and spawns `Antigravity.exe --user-data-dir=<profile_dir>`
+3. Polls once per second while Antigravity is running and records the active profile in `active.txt`
+4. When Antigravity closes (or on the next launcher launch if the launcher exited first), snapshots the live `gemini:antigravity` credential back to `<profile>.cred`
+5. **Close all** enumerates visible `Antigravity.exe` windows and posts `WM_CLOSE` so Antigravity exits cleanly
+
+## Data & security
+
+- Profile data stays in `%APPDATA%\Antigravity*` — untouched unless you explicitly delete a profile
+- Launcher state (labels, active session marker, and credential snapshots) is stored in `%LOCALAPPDATA%\AntigravityLauncher\`
+- Credential snapshots (`credentials\<profile>.cred`) store the raw `gemini:antigravity` credential blob on disk under your Windows user profile; keep your Windows account protected
+- The launcher makes no network requests and never intercepts or proxies Antigravity traffic
+
+## Platform support
+
+| Platform | Status |
+|---|---|
+| Windows (x64) | Supported (Inno Setup installer, standalone `.exe`) |
+| Linux / macOS | Not supported (uses Win32 APIs and Windows Credential Manager) |
+
+## Development
+
+```powershell
+cargo run
+cargo test
+```
+
+Live integration tests that touch `%APPDATA%`, Windows Credential Manager, or a running Antigravity window are marked `#[ignore]` and can be run explicitly with `cargo test -- --ignored`.
