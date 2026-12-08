@@ -48,6 +48,10 @@ impl Drop for Snapshot {
 }
 
 fn main() {
+    let Some(_instance_guard) = acquire_single_instance() else {
+        focus_existing_window();
+        return;
+    };
     run_gui();
 }
 
@@ -59,6 +63,7 @@ struct App {
     running: bool,
     saw_running: bool,
     active: Option<String>,
+    pending_switch: Option<String>,
     managing: bool,
     confirm_delete: Option<String>,
     edit_name: Option<String>,
@@ -97,6 +102,7 @@ impl App {
             running,
             saw_running,
             active,
+            pending_switch: None,
             managing: false,
             confirm_delete: None,
             edit_name: None,
@@ -123,6 +129,7 @@ impl App {
             return;
         }
         let name = self.profiles[i].name.clone();
+        let display = self.profiles[i].display().to_string();
         let restored = restore_snapshot(&name);
         if !restored && should_clear_live_for_unsaved(&self.profiles[i].account, cred_read().as_ref()) {
             clear_live_credential();
@@ -133,13 +140,26 @@ impl App {
                 self.running = true;
                 self.saw_running = false;
                 self.active = Some(name.clone());
+                set_active(&name);
                 if restored {
-                    format!("Launched {name} with its saved login.")
+                    format!("Launched {display} with its saved login.")
                 } else {
-                    format!("Launched {name} — sign in, then close Antigravity to save this login.")
+                    format!("Launched {display} — sign in, then close Antigravity to save this login.")
                 }
             }
             Err(e) => format!("error: {e}"),
+        };
+    }
+
+    fn switch_to(&mut self, i: usize) {
+        let name = self.profiles[i].name.clone();
+        let display = self.profiles[i].display().to_string();
+        self.pending_switch = Some(name);
+        let n = close_all_antigravity();
+        self.status = if n == 0 {
+            format!("Waiting for Antigravity to exit before opening {display}…")
+        } else {
+            format!("Switching to {display} — closing {n} window(s)…")
         };
     }
 
@@ -154,6 +174,7 @@ impl App {
                 self.running = true;
                 self.saw_running = false;
                 self.active = Some(name.clone());
+                set_active(&name);
                 format!("Launched {name} — sign in, then close Antigravity to save this login.")
             }
             Err(e) => format!("error: {e}"),
@@ -205,6 +226,7 @@ impl eframe::App for App {
     fn ui(&mut self, ui: &mut eframe::egui::Ui, _frame: &mut eframe::Frame) {
         use eframe::egui;
         let mut open_idx = None;
+        let mut switch_idx = None;
         let mut do_refresh = false;
         let mut do_new = false;
         let mut toggle_manage = false;
@@ -216,7 +238,7 @@ impl eframe::App for App {
         let mut rename_save = false;
         let mut rename_cancel = false;
 
-        // Re-check once a second: unlock on exit and save the live login on close.
+        // Re-check once a second: unlock on exit, save the live login, and complete pending switches.
         if self.last_check.elapsed() >= Duration::from_secs(1) {
             let now_running = antigravity_running();
             if now_running && !self.saw_running {
@@ -225,7 +247,7 @@ impl eframe::App for App {
                     set_active(name);
                 }
             }
-            if !now_running && self.saw_running {
+            if !now_running && (self.saw_running || self.pending_switch.is_some()) {
                 self.saw_running = false;
                 let saved = self
                     .active
@@ -233,7 +255,13 @@ impl eframe::App for App {
                     .map(|name| (name.clone(), snapshot_live_credential(&name)));
                 clear_active();
                 self.reload();
-                if let Some((name, Err(e))) = saved {
+                if let Some(target) = self.pending_switch.take() {
+                    if let Some(idx) = self.profiles.iter().position(|p| p.name == target) {
+                        self.open(idx);
+                    } else {
+                        self.status = format!("Could not find profile {target} to switch to.");
+                    }
+                } else if let Some((name, Err(e))) = saved {
                     self.status = format!("could not save login for {name}: {e}");
                 } else if let Some((name, Ok(()))) = saved {
                     self.status = format!("Saved {name}'s login.");
@@ -293,6 +321,8 @@ impl eframe::App for App {
                     for (i, p) in self.profiles.iter().enumerate() {
                         let confirming = self.confirm_delete.as_deref() == Some(p.name.as_str());
                         let editing = self.edit_name.as_deref() == Some(p.name.as_str());
+                        let is_active =
+                            self.running && self.active.as_deref() == Some(p.name.as_str());
                         egui::Frame::group(ui.style())
                             .inner_margin(egui::Margin::symmetric(10, 8))
                             .show(ui, |ui| {
@@ -300,6 +330,12 @@ impl eframe::App for App {
                                     ui.vertical(|ui| {
                                         ui.horizontal(|ui| {
                                             ui.label(egui::RichText::new(p.display()).strong());
+                                            if is_active {
+                                                ui.colored_label(
+                                                    egui::Color32::from_rgb(92, 198, 122),
+                                                    "● Active",
+                                                );
+                                            }
                                             if let Some(last_used) = p.last_used {
                                                 let ago = format_relative_time(
                                                     last_used,
@@ -335,10 +371,9 @@ impl eframe::App for App {
                                                 "Delete this profile and its saved data?",
                                             );
                                         } else {
-                                            let detail = format!(
-                                                "{}  ·  login: {}",
-                                                p.account,
-                                                p.login.as_deref().unwrap_or("not saved")
+                                            let detail = format_profile_detail(
+                                                &p.account,
+                                                p.login.as_deref(),
                                             );
                                             ui.label(
                                                 egui::RichText::new(detail).monospace().weak(),
@@ -381,9 +416,20 @@ impl eframe::App for App {
                                                 {
                                                     confirm_idx = Some(i);
                                                 }
+                                            } else if self.running {
+                                                let label = if is_active { "Running" } else { "Switch" };
+                                                if ui
+                                                    .add_enabled(
+                                                        !is_active,
+                                                        egui::Button::new(label)
+                                                            .min_size(egui::vec2(72.0, 28.0)),
+                                                    )
+                                                    .clicked()
+                                                {
+                                                    switch_idx = Some(i);
+                                                }
                                             } else if ui
-                                                .add_enabled(
-                                                    can_launch,
+                                                .add(
                                                     egui::Button::new("Open")
                                                         .min_size(egui::vec2(72.0, 28.0)),
                                                 )
@@ -404,6 +450,7 @@ impl eframe::App for App {
         });
 
         if do_close_all {
+            self.pending_switch = None;
             let n = close_all_antigravity();
             self.status = if n == 0 {
                 "No Antigravity windows to close.".to_string()
@@ -415,10 +462,12 @@ impl eframe::App for App {
             self.reload();
         }
         if do_new {
+            self.pending_switch = None;
             self.new_profile();
         }
         if toggle_manage {
             self.managing = !self.managing;
+            self.pending_switch = None;
             self.confirm_delete = None;
             self.edit_name = None;
             self.focus_edit = false;
@@ -444,6 +493,9 @@ impl eframe::App for App {
         if let Some(i) = delete_idx {
             let name = self.profiles[i].name.clone();
             self.delete_profile(&name);
+        }
+        if let Some(i) = switch_idx {
+            self.switch_to(i);
         }
         if let Some(i) = open_idx {
             self.open(i);
@@ -585,6 +637,14 @@ fn format_relative_time(when: SystemTime, now: SystemTime) -> String {
     }
 }
 
+fn format_profile_detail(account: &str, login: Option<&str>) -> String {
+    match login {
+        None => format!("{account}  ·  login: not saved"),
+        Some(email) if email.eq_ignore_ascii_case(account) => format!("{account}  ·  saved"),
+        Some(email) => format!("{account}  ·  login: {email}"),
+    }
+}
+
 fn account_from_storage(raw: &str) -> Option<String> {
     json_string_value(raw, "\"agy.onboarding.lastLoginUsername\"")
 }
@@ -623,32 +683,28 @@ fn require_exe() -> io::Result<PathBuf> {
     }
 }
 
-fn tasklist_exe() -> PathBuf {
-    let root = env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".to_string());
-    PathBuf::from(root).join("System32").join("tasklist.exe")
-}
-
-// True when any Antigravity.exe image is running. Every profile shares one Windows
-// Credential Manager login, so running two at once makes them overwrite each other's account.
-fn antigravity_running() -> bool {
-    use std::os::windows::process::CommandExt;
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    Command::new(tasklist_exe())
-        .args(["/FI", "IMAGENAME eq Antigravity.exe", "/NH"])
-        .creation_flags(CREATE_NO_WINDOW)
-        .output()
-        .map(|o| process_listed(&o.stdout))
-        .unwrap_or(false)
-}
-
-fn process_listed(stdout: &[u8]) -> bool {
-    String::from_utf8_lossy(stdout).contains("Antigravity.exe")
-}
-
-// ---------- closing all Antigravity windows ----------
+// ---------- Win32 process detection, single-instance guard & window closing ----------
 
 const WM_CLOSE: u32 = 0x0010;
+const SW_RESTORE: i32 = 9;
 const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;
+const TH32CS_SNAPPROCESS: u32 = 0x0000_0002;
+const INVALID_HANDLE_VALUE: isize = -1;
+const ERROR_ALREADY_EXISTS: u32 = 183;
+
+#[repr(C)]
+struct ProcessEntry32W {
+    dw_size: u32,
+    cnt_usage: u32,
+    th32_process_id: u32,
+    th32_default_heap_id: usize,
+    th32_module_id: u32,
+    cnt_threads: u32,
+    th32_parent_process_id: u32,
+    pc_pri_class_base: i32,
+    dw_flags: u32,
+    sz_exe_file: [u16; 260],
+}
 
 #[allow(non_snake_case)]
 #[link(name = "user32")]
@@ -658,6 +714,9 @@ extern "system" {
     fn GetWindowTextLengthW(hwnd: isize) -> i32;
     fn GetWindowThreadProcessId(hwnd: isize, pid: *mut u32) -> u32;
     fn PostMessageW(hwnd: isize, msg: u32, wparam: usize, lparam: isize) -> i32;
+    fn FindWindowW(class_name: *const u16, window_name: *const u16) -> isize;
+    fn ShowWindow(hwnd: isize, cmd_show: i32) -> i32;
+    fn SetForegroundWindow(hwnd: isize) -> i32;
 }
 
 #[allow(non_snake_case)]
@@ -671,6 +730,88 @@ extern "system" {
         size: *mut u32,
     ) -> i32;
     fn CloseHandle(handle: isize) -> i32;
+    fn CreateToolhelp32Snapshot(flags: u32, process_id: u32) -> isize;
+    fn Process32FirstW(snapshot: isize, entry: *mut ProcessEntry32W) -> i32;
+    fn Process32NextW(snapshot: isize, entry: *mut ProcessEntry32W) -> i32;
+    fn CreateMutexW(
+        security_attributes: *mut core::ffi::c_void,
+        initial_owner: i32,
+        name: *const u16,
+    ) -> isize;
+    fn GetLastError() -> u32;
+}
+
+struct InstanceGuard(isize);
+
+impl Drop for InstanceGuard {
+    fn drop(&mut self) {
+        if self.0 != 0 {
+            // SAFETY: valid mutex handle owned by this guard.
+            unsafe {
+                CloseHandle(self.0);
+            }
+        }
+    }
+}
+
+fn acquire_single_instance() -> Option<InstanceGuard> {
+    let name = to_wide("Local\\agy-switch-single-instance");
+    // SAFETY: NUL-terminated UTF-16 mutex name; handle closed on Drop or duplicate exit.
+    unsafe {
+        let handle = CreateMutexW(std::ptr::null_mut(), 0, name.as_ptr());
+        if handle == 0 {
+            return Some(InstanceGuard(0));
+        }
+        if GetLastError() == ERROR_ALREADY_EXISTS {
+            CloseHandle(handle);
+            return None;
+        }
+        Some(InstanceGuard(handle))
+    }
+}
+
+fn focus_existing_window() {
+    let title = to_wide("agy-switch");
+    // SAFETY: NUL-terminated UTF-16 window title; standard Win32 window activation calls.
+    unsafe {
+        let hwnd = FindWindowW(std::ptr::null(), title.as_ptr());
+        if hwnd != 0 {
+            ShowWindow(hwnd, SW_RESTORE);
+            SetForegroundWindow(hwnd);
+        }
+    }
+}
+
+// True when any Antigravity.exe process is running (in-process Win32 snapshot; no subprocess).
+fn antigravity_running() -> bool {
+    // SAFETY: Toolhelp snapshot handle is closed before returning; entry.dw_size is initialized.
+    unsafe {
+        let snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+        if snap == INVALID_HANDLE_VALUE || snap == 0 {
+            return false;
+        }
+        let mut entry: ProcessEntry32W = std::mem::zeroed();
+        entry.dw_size = std::mem::size_of::<ProcessEntry32W>() as u32;
+        let mut found = false;
+        if Process32FirstW(snap, &mut entry) != 0 {
+            loop {
+                if is_antigravity_exe_name(&entry.sz_exe_file) {
+                    found = true;
+                    break;
+                }
+                if Process32NextW(snap, &mut entry) == 0 {
+                    break;
+                }
+            }
+        }
+        CloseHandle(snap);
+        found
+    }
+}
+
+fn is_antigravity_exe_name(wide: &[u16]) -> bool {
+    let len = wide.iter().position(|&c| c == 0).unwrap_or(wide.len());
+    String::from_utf16_lossy(&wide[..len]).eq_ignore_ascii_case("Antigravity.exe")
 }
 
 static CLOSE_SENT: AtomicUsize = AtomicUsize::new(0);
@@ -1104,11 +1245,33 @@ mod tests {
     }
 
     #[test]
-    fn detects_running_process() {
-        let running = b"Antigravity.exe           3868 Console        1     94,312 K";
-        let idle = b"INFO: No tasks are running which match the specified criteria.";
-        assert!(process_listed(running));
-        assert!(!process_listed(idle));
+    fn detects_antigravity_exe_name() {
+        assert!(is_antigravity_exe_name(&to_wide("Antigravity.exe")));
+        assert!(is_antigravity_exe_name(&to_wide("ANTIGRAVITY.EXE")));
+        assert!(!is_antigravity_exe_name(&to_wide("Antigravity IDE.exe")));
+        assert!(!is_antigravity_exe_name(&to_wide("notepad.exe")));
+        #[cfg(target_pointer_width = "64")]
+        assert_eq!(std::mem::size_of::<ProcessEntry32W>(), 568);
+    }
+
+    #[test]
+    fn formats_profile_detail_without_duplicate_email() {
+        assert_eq!(
+            format_profile_detail("a@example.com", Some("a@example.com")),
+            "a@example.com  ·  saved"
+        );
+        assert_eq!(
+            format_profile_detail("a@example.com", Some("A@EXAMPLE.COM")),
+            "a@example.com  ·  saved"
+        );
+        assert_eq!(
+            format_profile_detail("a@example.com", Some("b@example.com")),
+            "a@example.com  ·  login: b@example.com"
+        );
+        assert_eq!(
+            format_profile_detail("(not signed in)", None),
+            "(not signed in)  ·  login: not saved"
+        );
     }
 
     #[test]

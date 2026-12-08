@@ -6,6 +6,7 @@
 </p>
 
 <p align="center">
+  <a href="LICENSE"><img alt="License: MIT" src="https://img.shields.io/badge/License-MIT-171513.svg" /></a>
   <img alt="Platform" src="https://img.shields.io/badge/Platform-Windows%20x64-171513.svg" />
   <img alt="Rust" src="https://img.shields.io/badge/Rust-2021-171513.svg" />
   <img alt="eframe" src="https://img.shields.io/badge/eframe-0.38-171513.svg" />
@@ -23,7 +24,8 @@ Antigravity stores its login in a single shared Windows Credential Manager entry
 
 - **Profile discovery**: lists `Antigravity` and `Antigravity<N>` profiles under `%APPDATA%` along with each profile's Google account and saved login status (ignoring unrelated directories like `Antigravity IDE`)
 - **Per-profile login switching**: restores a profile's saved credential snapshot before launch and saves the live credential back when Antigravity exits
-- **Single-instance guard**: prevents launching a second profile while `Antigravity.exe` is running
+- **One-click profile switching**: click **Switch** on another profile while Antigravity is running to gracefully close the active session, auto-save its login, and launch the target profile
+- **Single-instance guard**: prevents running duplicate `agy-switch` windows (focusing the existing window instead) and prevents concurrent Antigravity instances from overwriting each other's login
 - **Graceful close**: **Close all** sends `WM_CLOSE` to visible Antigravity windows for an orderly exit instead of force-killing
 - **Crash & restart resilience**: tracks the active profile on disk so its login is still snapshotted on the next launcher startup if the launcher was closed while Antigravity was running
 - **Manage mode**: create new profiles (`Antigravity<N+1>`), assign custom display labels without moving data directories, and delete profiles with inline confirmation
@@ -95,3 +97,7 @@ cargo test
 ```
 
 Live integration tests that touch `%APPDATA%`, Windows Credential Manager, or a running Antigravity window are marked `#[ignore]` and can be run explicitly with `cargo test -- --ignored`.
+
+## License
+
+MIT — Google Antigravity is the property of its respective owners.
