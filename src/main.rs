@@ -1,12 +1,13 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 // Antigravity profile launcher: lists profiles under %APPDATA%\Antigravity*,
 // labels each with its signed-in Google account, and opens the chosen one.
-// Runs a small GUI window by default; `--list` or a numeric arg keeps CLI behaviour.
+// GUI only (no console window in release builds).
 // shortcut: no running-instance detection; launching an already-open profile just focuses
 // the existing window (Antigravity's single-instance lock). Add per-process cmdline checks
 // only if focusing behaviour becomes confusing.
 use std::env;
 use std::fs;
-use std::io::{self, Write};
+use std::io;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -17,65 +18,7 @@ struct Profile {
 }
 
 fn main() {
-    let args: Vec<String> = env::args().collect();
-    let cli = args.iter().any(|a| a == "--list")
-        || args.get(1).and_then(|a| a.parse::<usize>().ok()).is_some();
-    if cli {
-        run_cli(&args);
-    } else {
-        run_gui();
-    }
-}
-
-// ---------- CLI ----------
-
-fn run_cli(args: &[String]) {
-    let profiles = match discover_profiles() {
-        Ok(p) => p,
-        Err(e) => {
-            eprintln!("error: {e}");
-            std::process::exit(1);
-        }
-    };
-    if profiles.is_empty() {
-        eprintln!("No Antigravity profiles found under %APPDATA%\\Antigravity*.");
-        std::process::exit(1);
-    }
-    if args.iter().any(|a| a == "--list") {
-        print_profiles(&profiles);
-        return;
-    }
-    let choice = match args.get(1).and_then(|a| a.parse::<usize>().ok()) {
-        Some(n) => n,
-        None => {
-            print_profiles(&profiles);
-            print!("Open profile [1-{}] (blank = cancel): ", profiles.len());
-            io::stdout().flush().ok();
-            let mut line = String::new();
-            io::stdin().read_line(&mut line).ok();
-            match line.trim().parse::<usize>() {
-                Ok(n) => n,
-                Err(_) => return,
-            }
-        }
-    };
-    if choice == 0 || choice > profiles.len() {
-        eprintln!("selection out of range");
-        std::process::exit(1);
-    }
-    let p = &profiles[choice - 1];
-    if let Err(e) = launch(p) {
-        eprintln!("error: {e}");
-        std::process::exit(1);
-    }
-    println!("Launched {} ({})", p.name, p.account);
-}
-
-fn print_profiles(profiles: &[Profile]) {
-    println!("Antigravity profiles:");
-    for (i, p) in profiles.iter().enumerate() {
-        println!("  {}. {:<14} {}", i + 1, p.name, p.account);
-    }
+    run_gui();
 }
 
 // ---------- GUI ----------
@@ -133,34 +76,58 @@ impl eframe::App for App {
         let mut do_new = false;
 
         egui::CentralPanel::default().show(ui, |ui| {
-            ui.heading("Antigravity Launcher");
-            ui.add_space(4.0);
             ui.horizontal(|ui| {
-                if ui.button("Refresh").clicked() {
-                    do_refresh = true;
-                }
-                if ui.button("New profile").clicked() {
-                    do_new = true;
-                }
+                ui.label(egui::RichText::new("Antigravity Launcher").heading());
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui.button("New profile").clicked() {
+                        do_new = true;
+                    }
+                    if ui.button("Refresh").clicked() {
+                        do_refresh = true;
+                    }
+                });
             });
+            ui.add_space(6.0);
             ui.separator();
+            ui.add_space(6.0);
 
-            egui::ScrollArea::vertical().show(ui, |ui| {
-                if self.profiles.is_empty() {
-                    ui.label("No profiles found.");
-                }
-                for (i, p) in self.profiles.iter().enumerate() {
-                    ui.horizontal(|ui| {
-                        if ui.button(format!("Open {}", p.name)).clicked() {
-                            open_idx = Some(i);
-                        }
-                        ui.monospace(&p.name);
-                        ui.label(&p.account);
-                    });
-                }
-            });
+            egui::ScrollArea::vertical()
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    if self.profiles.is_empty() {
+                        ui.label("No profiles yet. Click 'New profile' to create one.");
+                        return;
+                    }
+                    for (i, p) in self.profiles.iter().enumerate() {
+                        egui::Frame::group(ui.style())
+                            .inner_margin(egui::Margin::symmetric(10, 8))
+                            .show(ui, |ui| {
+                                ui.horizontal(|ui| {
+                                    ui.vertical(|ui| {
+                                        ui.label(egui::RichText::new(&p.name).strong());
+                                        ui.label(
+                                            egui::RichText::new(&p.account).monospace().weak(),
+                                        );
+                                    });
+                                    ui.with_layout(
+                                        egui::Layout::right_to_left(egui::Align::Center),
+                                        |ui| {
+                                            if ui
+                                                .add_sized([72.0, 28.0], egui::Button::new("Open"))
+                                                .clicked()
+                                            {
+                                                open_idx = Some(i);
+                                            }
+                                        },
+                                    );
+                                });
+                            });
+                        ui.add_space(6.0);
+                    }
+                });
+
             ui.separator();
-            ui.label(&self.status);
+            ui.label(egui::RichText::new(&self.status).small().weak());
         });
 
         if do_refresh {
@@ -175,35 +142,11 @@ impl eframe::App for App {
     }
 }
 
-// Hide the console window Windows creates on a GUI double-click, but leave a terminal the
-// user launched us from alone. A fresh console has only us attached (count == 1).
-#[cfg(windows)]
-fn hide_console_if_ours() {
-    extern "system" {
-        fn GetConsoleProcessList(process_list: *mut u32, count: u32) -> u32;
-        fn GetConsoleWindow() -> isize;
-        fn ShowWindow(hwnd: isize, cmd: i32) -> i32;
-    }
-    let mut buf = [0u32; 2];
-    // SAFETY: standard Win32 queries; buffer sized for the count we pass.
-    let attached = unsafe { GetConsoleProcessList(buf.as_mut_ptr(), buf.len() as u32) };
-    if attached == 1 {
-        let hwnd = unsafe { GetConsoleWindow() };
-        if hwnd != 0 {
-            unsafe {
-                ShowWindow(hwnd, 0); // SW_HIDE
-            }
-        }
-    }
-}
-
 fn run_gui() {
-    #[cfg(windows)]
-    hide_console_if_ours();
     let options = eframe::NativeOptions {
         viewport: eframe::egui::ViewportBuilder::default()
-            .with_inner_size([480.0, 360.0])
-            .with_min_inner_size([360.0, 220.0]),
+            .with_inner_size([520.0, 440.0])
+            .with_min_inner_size([420.0, 280.0]),
         ..Default::default()
     };
     if let Err(e) = eframe::run_native(
