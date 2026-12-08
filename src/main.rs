@@ -307,15 +307,10 @@ impl eframe::App for App {
                                                 "Delete this profile and its saved data?",
                                             );
                                         } else {
-                                            let mut detail = String::new();
-                                            if p.label.is_some() {
-                                                detail.push_str(&p.name);
-                                                detail.push_str("  ·  ");
-                                            }
-                                            detail.push_str(&p.account);
-                                            detail.push_str("  ·  login: ");
-                                            detail.push_str(
-                                                p.login.as_deref().unwrap_or("not saved"),
+                                            let detail = format!(
+                                                "{}  ·  login: {}",
+                                                p.account,
+                                                p.login.as_deref().unwrap_or("not saved")
                                             );
                                             ui.label(
                                                 egui::RichText::new(detail).monospace().weak(),
