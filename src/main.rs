@@ -241,6 +241,7 @@ impl eframe::App for App {
         // Re-check once a second: unlock on exit, save the live login, and complete pending switches.
         if self.last_check.elapsed() >= Duration::from_secs(1) {
             let now_running = antigravity_running();
+            self.running = now_running;
             if now_running && !self.saw_running {
                 self.saw_running = true;
                 if let Some(name) = &self.active {
@@ -267,7 +268,6 @@ impl eframe::App for App {
                     self.status = format!("Saved {name}'s login.");
                 }
             }
-            self.running = now_running;
             self.last_check = Instant::now();
         }
         ui.ctx().request_repaint_after(Duration::from_secs(1));
