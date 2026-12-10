@@ -63,7 +63,7 @@ struct App {
     running: bool,
     saw_running: bool,
     active: Option<String>,
-    pending_switch: Option<(String, Vec<WindowPlacement>)>,
+    pending_switch: Option<(String, Vec<CapturedWindow>)>,
     pending_restore: Option<PendingRestore>,
     managing: bool,
     confirm_delete: Option<String>,
@@ -73,10 +73,16 @@ struct App {
     last_check: Instant,
 }
 
+struct PlacedWindow {
+    hwnd: isize,
+    placed_at: Instant,
+    verified: bool,
+}
+
 struct PendingRestore {
     dir: PathBuf,
-    placements: Vec<WindowPlacement>,
-    placed_hwnds: Vec<isize>,
+    windows: Vec<CapturedWindow>,
+    placed: Vec<PlacedWindow>,
     spawned: usize,
     deadline: Instant,
     last_step: Instant,
@@ -173,12 +179,12 @@ impl App {
     fn switch_to(&mut self, i: usize) {
         let name = self.profiles[i].name.clone();
         let display = self.profiles[i].display().to_string();
-        let placements: Vec<WindowPlacement> = list_antigravity_windows()
+        let windows: Vec<CapturedWindow> = list_antigravity_windows()
             .into_iter()
-            .map(|(_, wp)| wp)
+            .map(|(_, win)| win)
             .collect();
         self.pending_restore = None;
-        self.pending_switch = Some((name, placements));
+        self.pending_switch = Some((name, windows));
         let n = close_all_antigravity();
         self.status = if n == 0 {
             format!("Waiting for Antigravity to exit before opening {display}…")
@@ -200,17 +206,30 @@ impl App {
         }
         r.last_step = Instant::now();
         for (hwnd, _) in list_antigravity_windows() {
-            if !r.placed_hwnds.contains(&hwnd) && r.placed_hwnds.len() < r.placements.len() {
-                let idx = r.placed_hwnds.len();
-                apply_window_placement(hwnd, &r.placements[idx]);
-                r.placed_hwnds.push(hwnd);
+            if !r.placed.iter().any(|p| p.hwnd == hwnd) && r.placed.len() < r.windows.len() {
+                let idx = r.placed.len();
+                apply_window_bounds(hwnd, &r.windows[idx]);
+                r.placed.push(PlacedWindow {
+                    hwnd,
+                    placed_at: Instant::now(),
+                    verified: false,
+                });
             }
         }
-        if r.placed_hwnds.len() >= r.placements.len() {
+        // Re-check once after 750ms in case Electron overwrote bounds during startup.
+        for (idx, p) in r.placed.iter_mut().enumerate() {
+            if !p.verified && p.placed_at.elapsed() >= Duration::from_millis(750) {
+                if !window_matches_target(p.hwnd, &r.windows[idx]) {
+                    apply_window_bounds(p.hwnd, &r.windows[idx]);
+                }
+                p.verified = true;
+            }
+        }
+        if r.placed.len() >= r.windows.len() && r.placed.iter().all(|p| p.verified) {
             self.pending_restore = None;
             return;
         }
-        if r.placed_hwnds.len() == r.spawned && r.spawned < r.placements.len() {
+        if r.placed.len() == r.spawned && r.spawned < r.windows.len() {
             if launch_new_window(&r.dir).is_ok() {
                 r.spawned += 1;
             } else {
@@ -313,21 +332,21 @@ impl eframe::App for App {
                     .map(|name| (name.clone(), snapshot_live_credential(&name)));
                 clear_active();
                 self.reload();
-                if let Some((target, placements)) = self.pending_switch.take() {
+                if let Some((target, windows)) = self.pending_switch.take() {
                     if let Some(idx) = self.profiles.iter().position(|p| p.name == target) {
                         let target_dir = self.profiles[idx].dir.clone();
-                        if let Some(first) = placements.first() {
+                        if let Some(first) = windows.first() {
                             let _ = fs::write(
                                 target_dir.join("window_state.json"),
                                 window_state_json(first),
                             );
                         }
                         self.open(idx);
-                        if self.running && !placements.is_empty() {
+                        if self.running && !windows.is_empty() {
                             self.pending_restore = Some(PendingRestore {
                                 dir: target_dir,
-                                placements,
-                                placed_hwnds: Vec::new(),
+                                windows,
+                                placed: Vec::new(),
                                 spawned: 1,
                                 deadline: Instant::now() + Duration::from_secs(15),
                                 last_step: Instant::now(),
@@ -778,21 +797,15 @@ fn require_exe() -> io::Result<PathBuf> {
 // ---------- Win32 process detection, single-instance guard & window closing ----------
 
 const WM_CLOSE: u32 = 0x0010;
-const SW_SHOWNORMAL: u32 = 1;
-const SW_SHOWMINIMIZED: u32 = 2;
-const SW_SHOWMAXIMIZED: u32 = 3;
+const SW_MAXIMIZE: i32 = 3;
 const SW_RESTORE: i32 = 9;
+const SWP_NOZORDER: u32 = 0x0004;
+const SWP_NOACTIVATE: u32 = 0x0010;
+const MONITOR_DEFAULTTONEAREST: u32 = 2;
 const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;
 const TH32CS_SNAPPROCESS: u32 = 0x0000_0002;
 const INVALID_HANDLE_VALUE: isize = -1;
 const ERROR_ALREADY_EXISTS: u32 = 183;
-
-#[repr(C)]
-#[derive(Clone, Copy)]
-struct Point {
-    x: i32,
-    y: i32,
-}
 
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -804,14 +817,18 @@ struct Rect {
 }
 
 #[repr(C)]
+struct MonitorInfo {
+    cb_size: u32,
+    rc_monitor: Rect,
+    rc_work: Rect,
+    dw_flags: u32,
+}
+
 #[derive(Clone, Copy)]
-struct WindowPlacement {
-    length: u32,
-    flags: u32,
-    show_cmd: u32,
-    pt_min_position: Point,
-    pt_max_position: Point,
-    rc_normal_position: Rect,
+struct CapturedWindow {
+    rect: Rect,
+    maximized: bool,
+    dpi: u32,
 }
 
 #[repr(C)]
@@ -839,8 +856,21 @@ extern "system" {
     fn FindWindowW(class_name: *const u16, window_name: *const u16) -> isize;
     fn ShowWindow(hwnd: isize, cmd_show: i32) -> i32;
     fn SetForegroundWindow(hwnd: isize) -> i32;
-    fn GetWindowPlacement(hwnd: isize, lpwndpl: *mut WindowPlacement) -> i32;
-    fn SetWindowPlacement(hwnd: isize, lpwndpl: *const WindowPlacement) -> i32;
+    fn GetWindowRect(hwnd: isize, rect: *mut Rect) -> i32;
+    fn IsZoomed(hwnd: isize) -> i32;
+    fn MonitorFromWindow(hwnd: isize, flags: u32) -> isize;
+    fn MonitorFromRect(rect: *const Rect, flags: u32) -> isize;
+    fn GetMonitorInfoW(hmonitor: isize, info: *mut MonitorInfo) -> i32;
+    fn SetWindowPos(
+        hwnd: isize,
+        insert_after: isize,
+        x: i32,
+        y: i32,
+        cx: i32,
+        cy: i32,
+        flags: u32,
+    ) -> i32;
+    fn GetDpiForWindow(hwnd: isize) -> u32;
 }
 
 #[allow(non_snake_case)]
@@ -938,14 +968,14 @@ fn is_antigravity_exe_name(wide: &[u16]) -> bool {
     String::from_utf16_lossy(&wide[..len]).eq_ignore_ascii_case("Antigravity.exe")
 }
 
-fn list_antigravity_windows() -> Vec<(isize, WindowPlacement)> {
-    let mut out: Vec<(isize, WindowPlacement)> = Vec::new();
+fn list_antigravity_windows() -> Vec<(isize, CapturedWindow)> {
+    let mut out: Vec<(isize, CapturedWindow)> = Vec::new();
     // SAFETY: EnumWindows invokes collect_window synchronously before returning;
     // `out` lives for the entire call and is exclusively accessed inside the callback.
     unsafe {
         EnumWindows(
             collect_window,
-            (&mut out as *mut Vec<(isize, WindowPlacement)>) as isize,
+            (&mut out as *mut Vec<(isize, CapturedWindow)>) as isize,
         );
     }
     out
@@ -960,37 +990,83 @@ extern "system" fn collect_window(hwnd: isize, lparam: isize) -> i32 {
         let mut pid = 0u32;
         GetWindowThreadProcessId(hwnd, &mut pid);
         if pid != 0 && is_antigravity_process(pid) {
-            let mut wp: WindowPlacement = std::mem::zeroed();
-            wp.length = std::mem::size_of::<WindowPlacement>() as u32;
-            if GetWindowPlacement(hwnd, &mut wp) != 0 {
-                let out = &mut *(lparam as *mut Vec<(isize, WindowPlacement)>);
-                out.push((hwnd, wp));
+            let mut rect = Rect {
+                left: 0,
+                top: 0,
+                right: 0,
+                bottom: 0,
+            };
+            if GetWindowRect(hwnd, &mut rect) != 0 {
+                let maximized = IsZoomed(hwnd) != 0;
+                // For maximized windows, use the actual current monitor's work area so
+                // windows moved across displays always reopen on the right monitor.
+                if maximized {
+                    let hmon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+                    if hmon != 0 {
+                        let mut mi: MonitorInfo = std::mem::zeroed();
+                        mi.cb_size = std::mem::size_of::<MonitorInfo>() as u32;
+                        if GetMonitorInfoW(hmon, &mut mi) != 0 {
+                            rect = mi.rc_work;
+                        }
+                    }
+                }
+                let dpi = GetDpiForWindow(hwnd);
+                let out = &mut *(lparam as *mut Vec<(isize, CapturedWindow)>);
+                out.push((
+                    hwnd,
+                    CapturedWindow {
+                        rect,
+                        maximized,
+                        dpi: if dpi == 0 { 96 } else { dpi },
+                    },
+                ));
             }
         }
     }
     1
 }
 
-fn apply_window_placement(hwnd: isize, wp: &WindowPlacement) {
-    let mut copy = *wp;
-    copy.length = std::mem::size_of::<WindowPlacement>() as u32;
-    if copy.show_cmd == SW_SHOWMINIMIZED {
-        copy.show_cmd = SW_SHOWNORMAL;
-    }
-    // SAFETY: valid top-level window handle and initialized WINDOWPLACEMENT struct.
+fn apply_window_bounds(hwnd: isize, target: &CapturedWindow) {
+    let r = target.rect;
+    let w = (r.right - r.left).max(400);
+    let h = (r.bottom - r.top).max(300);
+    let flags = SWP_NOZORDER | SWP_NOACTIVATE;
+    // SAFETY: standard Win32 window positioning on a valid top-level window handle.
     unsafe {
-        SetWindowPlacement(hwnd, &copy);
+        if IsZoomed(hwnd) != 0 {
+            ShowWindow(hwnd, SW_RESTORE);
+        }
+        // Calling SetWindowPos twice handles per-monitor DPI transitions cleanly.
+        SetWindowPos(hwnd, 0, r.left, r.top, w, h, flags);
+        SetWindowPos(hwnd, 0, r.left, r.top, w, h, flags);
+        if target.maximized {
+            ShowWindow(hwnd, SW_MAXIMIZE);
+        }
     }
 }
 
-fn window_state_json(wp: &WindowPlacement) -> String {
-    let r = wp.rc_normal_position;
-    let width = (r.right - r.left).max(400);
-    let height = (r.bottom - r.top).max(300);
-    let is_maximized = wp.show_cmd == SW_SHOWMAXIMIZED;
+fn window_matches_target(hwnd: isize, target: &CapturedWindow) -> bool {
+    // SAFETY: standard Win32 read-only queries on a top-level window handle.
+    unsafe {
+        let cur_mon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+        let dst_mon = MonitorFromRect(&target.rect, MONITOR_DEFAULTTONEAREST);
+        let zoomed = IsZoomed(hwnd) != 0;
+        cur_mon != 0 && cur_mon == dst_mon && zoomed == target.maximized
+    }
+}
+
+fn scale_to_dip(px: i32, dpi: u32) -> i32 {
+    let dpi = if dpi == 0 { 96 } else { dpi as i64 };
+    ((px as i64 * 96) / dpi) as i32
+}
+
+fn window_state_json(win: &CapturedWindow) -> String {
+    let r = win.rect;
+    let width = scale_to_dip((r.right - r.left).max(400), win.dpi);
+    let height = scale_to_dip((r.bottom - r.top).max(300), win.dpi);
     format!(
         "{{\n  \"x\": {},\n  \"y\": {},\n  \"width\": {},\n  \"height\": {},\n  \"isMaximized\": {},\n  \"isFullScreen\": false\n}}\n",
-        r.left, r.top, width, height, is_maximized
+        r.left, r.top, width, height, win.maximized
     )
 }
 
@@ -1451,30 +1527,28 @@ mod tests {
         assert!(!is_antigravity_exe_name(&to_wide("notepad.exe")));
         #[cfg(target_pointer_width = "64")]
         assert_eq!(std::mem::size_of::<ProcessEntry32W>(), 568);
-        assert_eq!(std::mem::size_of::<WindowPlacement>(), 44);
+        assert_eq!(std::mem::size_of::<MonitorInfo>(), 40);
     }
 
     #[test]
     fn formats_window_state_json() {
-        let wp = WindowPlacement {
-            length: 44,
-            flags: 0,
-            show_cmd: SW_SHOWMAXIMIZED,
-            pt_min_position: Point { x: 0, y: 0 },
-            pt_max_position: Point { x: 0, y: 0 },
-            rc_normal_position: Rect {
+        let win = CapturedWindow {
+            rect: Rect {
                 left: -1366,
                 top: 45,
                 right: 0,
                 bottom: 765,
             },
+            maximized: true,
+            dpi: 96,
         };
-        let json = window_state_json(&wp);
+        let json = window_state_json(&win);
         assert!(json.contains("\"x\": -1366"));
         assert!(json.contains("\"y\": 45"));
         assert!(json.contains("\"width\": 1366"));
         assert!(json.contains("\"height\": 720"));
         assert!(json.contains("\"isMaximized\": true"));
+        assert_eq!(scale_to_dip(1200, 120), 960);
     }
 
     #[test]
