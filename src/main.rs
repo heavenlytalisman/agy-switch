@@ -388,14 +388,14 @@ impl eframe::App for App {
         }
         let can_launch = !self.running;
 
-        // Docked footer status bar (36px = 9 * 4px, deepest graphite surface)
+        // Docked footer status bar (36px = 9 * 4px)
         egui::Panel::bottom("footer_status_bar")
             .resizable(false)
             .show_separator_line(false)
             .exact_size(36.0)
             .frame(
                 egui::Frame::new()
-                    .fill(GRAPHITE_DEEP)
+                    .fill(NAVY_FOOTER)
                     .inner_margin(egui::Margin::symmetric(20, 8)),
             )
             .show(ui, |ui| {
@@ -405,7 +405,7 @@ impl eframe::App for App {
                         egui::pos2(top_rect.left() - 20.0, top_rect.top() - 8.0),
                         egui::pos2(top_rect.right() + 20.0, top_rect.top() - 8.0),
                     ],
-                    egui::Stroke::new(1.0, HAIRLINE),
+                    egui::Stroke::new(1.0, NAVY_DIVIDER),
                 );
                 let footer_text = format_footer_status(self.profiles.len(), &self.status);
                 let is_err = self.status.starts_with("error:")
@@ -423,7 +423,7 @@ impl eframe::App for App {
                         ui.add(
                             egui::Label::new(
                                 egui::RichText::new(footer_text)
-                                    .font(font_mono(12.0))
+                                    .font(font_regular(12.5))
                                     .color(text_color),
                             )
                             .truncate(),
@@ -435,7 +435,7 @@ impl eframe::App for App {
         egui::CentralPanel::default()
             .frame(
                 egui::Frame::new()
-                    .fill(GRAPHITE_BG)
+                    .fill(NAVY_BG)
                     .inner_margin(egui::Margin {
                         left: 20,
                         right: 20,
@@ -454,9 +454,8 @@ impl eframe::App for App {
                         if styled_button(
                             ui,
                             "Manage",
-                            ButtonKind::Secondary {
+                            ButtonKind::HeaderOutline {
                                 active: self.managing,
-                                radius: 8,
                             },
                             egui::vec2(72.0, 32.0),
                             true,
@@ -468,10 +467,7 @@ impl eframe::App for App {
                         if styled_button(
                             ui,
                             "Refresh",
-                            ButtonKind::Secondary {
-                                active: false,
-                                radius: 8,
-                            },
+                            ButtonKind::HeaderOutline { active: false },
                             egui::vec2(72.0, 32.0),
                             true,
                         )
@@ -482,7 +478,7 @@ impl eframe::App for App {
                         let new_resp = styled_button(
                             ui,
                             "New profile",
-                            ButtonKind::Primary {
+                            ButtonKind::PrimaryBlue {
                                 with_plus: true,
                                 radius: 8,
                             },
@@ -503,7 +499,7 @@ impl eframe::App for App {
                                 ui.add(
                                     egui::Label::new(
                                         egui::RichText::new(WINDOW_TITLE)
-                                            .font(font_semibold(16.0))
+                                            .font(font_regular(20.0))
                                             .color(TEXT_PRIMARY),
                                     )
                                     .truncate(),
@@ -515,12 +511,12 @@ impl eframe::App for App {
 
                 ui.add_space(16.0);
 
-                // 2. Running Interlock Bar (44px total height = 28px inner + 2 * 8px padding)
+                // 2. Running Warning Banner (44px total height = 28px inner + 2 * 8px padding)
                 if self.running {
                     egui::Frame::new()
-                        .fill(WARNING_SURFACE)
-                        .stroke(egui::Stroke::new(1.0, WARNING_HAIRLINE))
-                        .corner_radius(egui::CornerRadius::same(10))
+                        .fill(BANNER_BG)
+                        .stroke(egui::Stroke::new(1.0, BANNER_BORDER))
+                        .corner_radius(egui::CornerRadius::same(8))
                         .inner_margin(egui::Margin::symmetric(12, 8))
                         .show(ui, |ui| {
                             let banner_w = ui.available_width();
@@ -532,10 +528,7 @@ impl eframe::App for App {
                                         if styled_button(
                                             ui,
                                             "Cancel",
-                                            ButtonKind::Secondary {
-                                                active: false,
-                                                radius: 6,
-                                            },
+                                            ButtonKind::BannerAction,
                                             egui::vec2(72.0, 28.0),
                                             true,
                                         )
@@ -546,10 +539,7 @@ impl eframe::App for App {
                                     } else if styled_button(
                                         ui,
                                         "Close all",
-                                        ButtonKind::Secondary {
-                                            active: false,
-                                            radius: 6,
-                                        },
+                                        ButtonKind::BannerAction,
                                         egui::vec2(76.0, 28.0),
                                         true,
                                     )
@@ -564,15 +554,15 @@ impl eframe::App for App {
                                             ui.spacing_mut().item_spacing.x = 8.0;
                                             paint_warning_icon(ui);
                                             let msg = if self.pending_switch.is_some() {
-                                                "Switching profile — waiting for Antigravity to exit"
+                                                "Switching profile — waiting for Antigravity to close…"
                                             } else {
-                                                "Antigravity is running — switch below or close all"
+                                                "Antigravity is running — close it before opening another profile."
                                             };
                                             ui.add(
                                                 egui::Label::new(
                                                     egui::RichText::new(msg)
                                                         .font(font_regular(13.0))
-                                                        .color(SEMANTIC_WARNING),
+                                                        .color(BANNER_TEXT),
                                                 )
                                                 .truncate(),
                                             );
@@ -584,15 +574,15 @@ impl eframe::App for App {
                     ui.add_space(12.0);
                 }
 
-                // 3. Profile Slot List
+                // 3. Profile Card List
                 egui::ScrollArea::vertical()
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
                         if self.profiles.is_empty() {
                             egui::Frame::new()
-                                .fill(GRAPHITE_CARD)
-                                .stroke(egui::Stroke::new(1.0, HAIRLINE))
-                                .corner_radius(egui::CornerRadius::same(12))
+                                .fill(NAVY_CARD)
+                                .stroke(egui::Stroke::new(1.0, NAVY_CARD_BORDER))
+                                .corner_radius(egui::CornerRadius::same(10))
                                 .inner_margin(egui::Margin::symmetric(20, 24))
                                 .show(ui, |ui| {
                                     let empty_w = ui.available_width();
@@ -608,7 +598,7 @@ impl eframe::App for App {
                                             );
                                             ui.label(
                                                 egui::RichText::new(
-                                                    "Use New profile to sign in with a separate Google account",
+                                                    "Click '+ New profile' to create one.",
                                                 )
                                                 .font(font_regular(13.0))
                                                 .color(TEXT_MUTED),
@@ -626,25 +616,20 @@ impl eframe::App for App {
                             let is_active = self.running
                                 && self.active.as_deref() == Some(p.name.as_str());
 
-                            let card_fill = if is_active {
-                                GRAPHITE_CARD_ACTIVE
-                            } else {
-                                GRAPHITE_CARD
-                            };
                             let border_color = if confirming {
-                                egui::Color32::from_rgba_unmultiplied(229, 72, 77, 96)
+                                egui::Color32::from_rgb(138, 62, 70)
                             } else if editing {
-                                HAIRLINE_FOCUS
+                                egui::Color32::from_rgb(82, 128, 240)
                             } else if is_active {
-                                egui::Color32::from_rgba_unmultiplied(76, 195, 138, 72)
+                                egui::Color32::from_rgb(56, 114, 92)
                             } else {
-                                HAIRLINE
+                                NAVY_CARD_BORDER
                             };
 
-                            let card_resp = egui::Frame::new()
-                                .fill(card_fill)
+                            egui::Frame::new()
+                                .fill(NAVY_CARD)
                                 .stroke(egui::Stroke::new(1.0, border_color))
-                                .corner_radius(egui::CornerRadius::same(12))
+                                .corner_radius(egui::CornerRadius::same(10))
                                 .inner_margin(egui::Margin::symmetric(16, 12))
                                 .show(ui, |ui| {
                                     let card_w = ui.available_width();
@@ -657,8 +642,8 @@ impl eframe::App for App {
                                                 if styled_button(
                                                     ui,
                                                     "Delete",
-                                                    ButtonKind::DangerSolid { radius: 6 },
-                                                    egui::vec2(68.0, 32.0),
+                                                    ButtonKind::CardDangerSolid,
+                                                    egui::vec2(64.0, 28.0),
                                                     true,
                                                 )
                                                 .clicked()
@@ -668,11 +653,8 @@ impl eframe::App for App {
                                                 if styled_button(
                                                     ui,
                                                     "Cancel",
-                                                    ButtonKind::Secondary {
-                                                        active: false,
-                                                        radius: 6,
-                                                    },
-                                                    egui::vec2(68.0, 32.0),
+                                                    ButtonKind::CardOutline,
+                                                    egui::vec2(64.0, 28.0),
                                                     true,
                                                 )
                                                 .clicked()
@@ -683,11 +665,11 @@ impl eframe::App for App {
                                                 if styled_button(
                                                     ui,
                                                     "Save",
-                                                    ButtonKind::Primary {
+                                                    ButtonKind::PrimaryBlue {
                                                         with_plus: false,
                                                         radius: 6,
                                                     },
-                                                    egui::vec2(64.0, 32.0),
+                                                    egui::vec2(60.0, 28.0),
                                                     true,
                                                 )
                                                 .clicked()
@@ -697,11 +679,8 @@ impl eframe::App for App {
                                                 if styled_button(
                                                     ui,
                                                     "Cancel",
-                                                    ButtonKind::Secondary {
-                                                        active: false,
-                                                        radius: 6,
-                                                    },
-                                                    egui::vec2(68.0, 32.0),
+                                                    ButtonKind::CardOutline,
+                                                    egui::vec2(64.0, 28.0),
                                                     true,
                                                 )
                                                 .clicked()
@@ -712,11 +691,8 @@ impl eframe::App for App {
                                                 if styled_button(
                                                     ui,
                                                     "Rename",
-                                                    ButtonKind::Secondary {
-                                                        active: false,
-                                                        radius: 6,
-                                                    },
-                                                    egui::vec2(68.0, 32.0),
+                                                    ButtonKind::CardOutline,
+                                                    egui::vec2(64.0, 28.0),
                                                     can_launch,
                                                 )
                                                 .clicked()
@@ -726,8 +702,8 @@ impl eframe::App for App {
                                                 if styled_button(
                                                     ui,
                                                     "Delete",
-                                                    ButtonKind::DangerSubtle { radius: 6 },
-                                                    egui::vec2(68.0, 32.0),
+                                                    ButtonKind::CardDangerOutline,
+                                                    egui::vec2(60.0, 28.0),
                                                     can_launch,
                                                 )
                                                 .clicked()
@@ -740,11 +716,8 @@ impl eframe::App for App {
                                                 if styled_button(
                                                     ui,
                                                     label,
-                                                    ButtonKind::Secondary {
-                                                        active: false,
-                                                        radius: 6,
-                                                    },
-                                                    egui::vec2(72.0, 32.0),
+                                                    ButtonKind::CardOutline,
+                                                    egui::vec2(68.0, 28.0),
                                                     !is_active,
                                                 )
                                                 .clicked()
@@ -754,11 +727,8 @@ impl eframe::App for App {
                                             } else if styled_button(
                                                 ui,
                                                 "Open",
-                                                ButtonKind::Secondary {
-                                                    active: false,
-                                                    radius: 6,
-                                                },
-                                                egui::vec2(72.0, 32.0),
+                                                ButtonKind::CardOutline,
+                                                egui::vec2(68.0, 28.0),
                                                 true,
                                             )
                                             .clicked()
@@ -770,8 +740,7 @@ impl eframe::App for App {
                                                 egui::Layout::left_to_right(egui::Align::Center),
                                                 |ui| {
                                                     ui.spacing_mut().item_spacing.x = 12.0;
-                                                    // Signature: machined KVM slot keycap (01, 02, ...)
-                                                    paint_slot_keycap(ui, i + 1, is_active);
+                                                    paint_profile_avatar(ui, i);
 
                                                     let text_col_w = ui.available_width();
                                                     ui.allocate_ui_with_layout(
@@ -780,19 +749,19 @@ impl eframe::App for App {
                                                         |ui| {
                                                             ui.spacing_mut().item_spacing.y = 4.0;
                                                             ui.allocate_ui_with_layout(
-                                                                egui::vec2(text_col_w, 18.0),
+                                                                egui::vec2(text_col_w, 20.0),
                                                                 egui::Layout::left_to_right(
                                                                     egui::Align::Center,
                                                                 ),
                                                                 |ui| {
                                                                     ui.spacing_mut()
                                                                         .item_spacing
-                                                                        .x = 8.0;
+                                                                        .x = 6.0;
                                                                     ui.label(
                                                                         egui::RichText::new(
                                                                             p.display(),
                                                                         )
-                                                                        .font(font_semibold(14.0))
+                                                                        .font(font_semibold(15.0))
                                                                         .color(TEXT_PRIMARY),
                                                                     );
                                                                     if let Some(last_used) =
@@ -805,19 +774,26 @@ impl eframe::App for App {
                                                                             );
                                                                         ui.label(
                                                                             egui::RichText::new(
-                                                                                ago,
+                                                                                format!("· {ago}"),
                                                                             )
-                                                                            .font(font_mono(12.0))
+                                                                            .font(font_regular(
+                                                                                13.0,
+                                                                            ))
                                                                             .color(TEXT_MUTED),
                                                                         );
                                                                     }
                                                                     if is_active {
-                                                                        paint_vault_led(ui, true);
+                                                                        paint_status_dot(
+                                                                            ui,
+                                                                            SEMANTIC_POSITIVE,
+                                                                        );
                                                                         ui.label(
                                                                             egui::RichText::new(
                                                                                 "Active",
                                                                             )
-                                                                            .font(font_mono(12.0))
+                                                                            .font(font_semibold(
+                                                                                12.0,
+                                                                            ))
                                                                             .color(
                                                                                 SEMANTIC_POSITIVE,
                                                                             ),
@@ -828,14 +804,14 @@ impl eframe::App for App {
 
                                                             if editing {
                                                                 let edit_w = (text_col_w - 8.0)
-                                                                    .clamp(120.0, 224.0);
+                                                                    .clamp(120.0, 240.0);
                                                                 let response = ui.add(
                                                                     egui::TextEdit::singleline(
                                                                         &mut self.edit_text,
                                                                     )
                                                                     .desired_width(edit_w)
                                                                     .font(font_regular(13.0))
-                                                                    .hint_text("Profile label"),
+                                                                    .hint_text("Profile display name"),
                                                                 );
                                                                 if self.focus_edit {
                                                                     response.request_focus();
@@ -858,17 +834,17 @@ impl eframe::App for App {
                                                                 }
                                                             } else if confirming {
                                                                 ui.allocate_ui_with_layout(
-                                                                    egui::vec2(text_col_w, 18.0),
+                                                                    egui::vec2(text_col_w, 16.0),
                                                                     egui::Layout::left_to_right(
                                                                         egui::Align::Center,
                                                                     ),
                                                                     |ui| {
                                                                         ui.label(
                                                                             egui::RichText::new(
-                                                                                "Delete this profile and its saved login?",
+                                                                                "Delete this profile and its saved data?",
                                                                             )
                                                                             .font(font_regular(
-                                                                                13.0,
+                                                                                12.5,
                                                                             ))
                                                                             .color(
                                                                                 SEMANTIC_NEGATIVE,
@@ -877,13 +853,13 @@ impl eframe::App for App {
                                                                     },
                                                                 );
                                                             } else {
-                                                                let (account_str, vault_str, armed) =
-                                                                    card_login_parts(
+                                                                let (summary, has_saved_login) =
+                                                                    card_login_summary(
                                                                         &p.account,
                                                                         p.login.as_deref(),
                                                                     );
                                                                 ui.allocate_ui_with_layout(
-                                                                    egui::vec2(text_col_w, 18.0),
+                                                                    egui::vec2(text_col_w, 16.0),
                                                                     egui::Layout::left_to_right(
                                                                         egui::Align::Center,
                                                                     ),
@@ -894,7 +870,7 @@ impl eframe::App for App {
                                                                         ui.add(
                                                                             egui::Label::new(
                                                                                 egui::RichText::new(
-                                                                                    account_str,
+                                                                                    summary,
                                                                                 )
                                                                                 .font(font_mono(
                                                                                     12.0,
@@ -905,30 +881,12 @@ impl eframe::App for App {
                                                                             )
                                                                             .truncate(),
                                                                         );
-                                                                        ui.label(
-                                                                            egui::RichText::new(
-                                                                                "·",
-                                                                            )
-                                                                            .font(font_mono(12.0))
-                                                                            .color(TEXT_MUTED),
-                                                                        );
-                                                                        paint_vault_led(ui, armed);
-                                                                        ui.add(
-                                                                            egui::Label::new(
-                                                                                egui::RichText::new(
-                                                                                    vault_str,
-                                                                                )
-                                                                                .font(font_mono(
-                                                                                    12.0,
-                                                                                ))
-                                                                                .color(if armed {
-                                                                                    TEXT_SECONDARY
-                                                                                } else {
-                                                                                    TEXT_MUTED
-                                                                                }),
-                                                                            )
-                                                                            .truncate(),
-                                                                        );
+                                                                        if has_saved_login {
+                                                                            paint_status_dot(
+                                                                                ui,
+                                                                                SEMANTIC_POSITIVE,
+                                                                            );
+                                                                        }
                                                                     },
                                                                 );
                                                             }
@@ -939,18 +897,6 @@ impl eframe::App for App {
                                         },
                                     );
                                 });
-
-                            // Subtle top-edge specular hairline on active running card
-                            if is_active {
-                                let r = card_resp.response.rect;
-                                ui.painter().line_segment(
-                                    [
-                                        egui::pos2(r.left() + 12.0, r.top() + 1.0),
-                                        egui::pos2(r.right() - 12.0, r.top() + 1.0),
-                                    ],
-                                    egui::Stroke::new(1.0, SPECULAR_TOP),
-                                );
-                            }
 
                             ui.add_space(8.0);
                         }
@@ -1018,38 +964,26 @@ impl eframe::App for App {
 
 const WINDOW_TITLE: &str = "Antigravity Launcher";
 
-// ---------- UI system (unslop methodology by Damir Sokolovsky / @heydamir, CC BY 4.0) ----------
+// ---------- Dark-Navy UI Design (polished with 4px grid & Windows typography) ----------
 
-// Neutral Graphite Dark ramp
-const GRAPHITE_DEEP: eframe::egui::Color32 = eframe::egui::Color32::from_rgb(15, 15, 16); // #0f0f10
-const GRAPHITE_BG: eframe::egui::Color32 = eframe::egui::Color32::from_rgb(20, 20, 21); // #141415
-const GRAPHITE_CARD: eframe::egui::Color32 = eframe::egui::Color32::from_rgb(25, 25, 27); // #19191b
-const GRAPHITE_CARD_ACTIVE: eframe::egui::Color32 = eframe::egui::Color32::from_rgb(30, 30, 33); // #1e1e21
-const GRAPHITE_RAISED: eframe::egui::Color32 = eframe::egui::Color32::from_rgb(35, 35, 37); // #232325
-const GRAPHITE_HOVER: eframe::egui::Color32 = eframe::egui::Color32::from_rgb(44, 44, 47); // #2c2c2f
+const NAVY_FOOTER: eframe::egui::Color32 = eframe::egui::Color32::from_rgb(17, 19, 30); // #11131e
+const NAVY_BG: eframe::egui::Color32 = eframe::egui::Color32::from_rgb(20, 23, 35); // #141723
+const NAVY_DIVIDER: eframe::egui::Color32 = eframe::egui::Color32::from_rgb(35, 39, 56); // #232738
+const NAVY_CARD: eframe::egui::Color32 = eframe::egui::Color32::from_rgb(31, 33, 47); // #1f212f
+const NAVY_CARD_BORDER: eframe::egui::Color32 = eframe::egui::Color32::from_rgb(44, 48, 66); // #2c3042
+const NAVY_INPUT: eframe::egui::Color32 = eframe::egui::Color32::from_rgb(16, 18, 28);
 
-// Hairlines & subtle top specular highlight (premultiplied RGBA)
-const HAIRLINE: eframe::egui::Color32 =
-    eframe::egui::Color32::from_rgba_premultiplied(19, 19, 19, 20); // ~8% primary text
-const HAIRLINE_HOVER: eframe::egui::Color32 =
-    eframe::egui::Color32::from_rgba_premultiplied(33, 33, 33, 36); // ~14%
-const HAIRLINE_FOCUS: eframe::egui::Color32 =
-    eframe::egui::Color32::from_rgba_premultiplied(100, 100, 100, 108); // ~42%
-const SPECULAR_TOP: eframe::egui::Color32 =
-    eframe::egui::Color32::from_rgba_premultiplied(22, 22, 22, 22);
+// Three clean text roles
+const TEXT_PRIMARY: eframe::egui::Color32 = eframe::egui::Color32::from_rgb(241, 243, 249);
+const TEXT_SECONDARY: eframe::egui::Color32 = eframe::egui::Color32::from_rgb(148, 155, 174);
+const TEXT_MUTED: eframe::egui::Color32 = eframe::egui::Color32::from_rgb(126, 133, 154);
 
-// Strictly three text roles
-const TEXT_PRIMARY: eframe::egui::Color32 = eframe::egui::Color32::from_rgb(237, 237, 237); // #ededed
-const TEXT_SECONDARY: eframe::egui::Color32 = eframe::egui::Color32::from_rgb(161, 161, 166); // #a1a1a6
-const TEXT_MUTED: eframe::egui::Color32 = eframe::egui::Color32::from_rgb(133, 133, 139); // #85858b
-
-// Semantic state colors (toned to sit inside Graphite)
-const SEMANTIC_POSITIVE: eframe::egui::Color32 = eframe::egui::Color32::from_rgb(76, 195, 138); // #4cc38a
-const SEMANTIC_NEGATIVE: eframe::egui::Color32 = eframe::egui::Color32::from_rgb(229, 72, 77); // #e5484d
-const SEMANTIC_WARNING: eframe::egui::Color32 = eframe::egui::Color32::from_rgb(212, 155, 75); // #d49b4b
-const WARNING_SURFACE: eframe::egui::Color32 = eframe::egui::Color32::from_rgb(26, 24, 20);
-const WARNING_HAIRLINE: eframe::egui::Color32 =
-    eframe::egui::Color32::from_rgba_premultiplied(40, 29, 14, 48);
+// Semantic & banner palette matching uploaded UI design
+const BANNER_BG: eframe::egui::Color32 = eframe::egui::Color32::from_rgb(52, 39, 23);
+const BANNER_BORDER: eframe::egui::Color32 = eframe::egui::Color32::from_rgb(110, 79, 40);
+const BANNER_TEXT: eframe::egui::Color32 = eframe::egui::Color32::from_rgb(226, 164, 68);
+const SEMANTIC_POSITIVE: eframe::egui::Color32 = eframe::egui::Color32::from_rgb(74, 198, 138);
+const SEMANTIC_NEGATIVE: eframe::egui::Color32 = eframe::egui::Color32::from_rgb(232, 108, 108);
 
 const FONT_SEMIBOLD_FAMILY: &str = "Semibold";
 
@@ -1086,7 +1020,6 @@ fn configure_fonts(ctx: &eframe::egui::Context) {
         }
     }
 
-    // Register real 600-weight Semibold family with proportional fallbacks
     let mut semibold_chain = defs
         .families
         .get(&egui::FontFamily::Proportional)
@@ -1104,7 +1037,6 @@ fn configure_fonts(ctx: &eframe::egui::Context) {
         semibold_chain,
     );
 
-    // Tabular monospace font (Cascadia Mono -> Consolas fallback)
     let mono_candidates = ["CascadiaMono.ttf", "consola.ttf"];
     for file in mono_candidates {
         if let Ok(bytes) = fs::read(fonts_dir.join(file)) {
@@ -1124,53 +1056,58 @@ fn configure_fonts(ctx: &eframe::egui::Context) {
 
 #[derive(Clone, Copy)]
 enum ButtonKind {
-    Primary { with_plus: bool, radius: u8 },
-    Secondary { active: bool, radius: u8 },
-    DangerSubtle { radius: u8 },
-    DangerSolid { radius: u8 },
+    PrimaryBlue { with_plus: bool, radius: u8 },
+    HeaderOutline { active: bool },
+    BannerAction,
+    CardOutline,
+    CardDangerOutline,
+    CardDangerSolid,
 }
 
 fn configure_theme(ctx: &eframe::egui::Context) {
     use eframe::egui;
     let mut visuals = egui::Visuals::dark();
 
-    visuals.panel_fill = GRAPHITE_BG;
-    visuals.window_fill = GRAPHITE_BG;
-    visuals.extreme_bg_color = GRAPHITE_DEEP;
-    visuals.faint_bg_color = GRAPHITE_CARD;
+    visuals.panel_fill = NAVY_BG;
+    visuals.window_fill = NAVY_BG;
+    visuals.extreme_bg_color = NAVY_INPUT;
+    visuals.faint_bg_color = NAVY_CARD;
 
-    visuals.widgets.noninteractive.bg_fill = GRAPHITE_CARD;
-    visuals.widgets.noninteractive.weak_bg_fill = GRAPHITE_CARD;
-    visuals.widgets.noninteractive.bg_stroke = egui::Stroke::new(1.0, HAIRLINE);
+    visuals.widgets.noninteractive.bg_fill = NAVY_CARD;
+    visuals.widgets.noninteractive.weak_bg_fill = NAVY_CARD;
+    visuals.widgets.noninteractive.bg_stroke = egui::Stroke::new(1.0, NAVY_CARD_BORDER);
     visuals.widgets.noninteractive.fg_stroke = egui::Stroke::new(1.0, TEXT_PRIMARY);
     visuals.widgets.noninteractive.corner_radius = egui::CornerRadius::same(8);
 
-    visuals.widgets.inactive.bg_fill = GRAPHITE_DEEP;
-    visuals.widgets.inactive.weak_bg_fill = GRAPHITE_RAISED;
-    visuals.widgets.inactive.bg_stroke = egui::Stroke::new(1.0, HAIRLINE);
+    visuals.widgets.inactive.bg_fill = NAVY_INPUT;
+    visuals.widgets.inactive.weak_bg_fill = egui::Color32::from_rgb(33, 37, 52);
+    visuals.widgets.inactive.bg_stroke =
+        egui::Stroke::new(1.0, egui::Color32::from_rgb(58, 64, 86));
     visuals.widgets.inactive.fg_stroke = egui::Stroke::new(1.0, TEXT_PRIMARY);
     visuals.widgets.inactive.corner_radius = egui::CornerRadius::same(6);
 
-    visuals.widgets.hovered.bg_fill = GRAPHITE_DEEP;
-    visuals.widgets.hovered.weak_bg_fill = GRAPHITE_HOVER;
-    visuals.widgets.hovered.bg_stroke = egui::Stroke::new(1.0, HAIRLINE_HOVER);
-    visuals.widgets.hovered.fg_stroke = egui::Stroke::new(1.0, TEXT_PRIMARY);
+    visuals.widgets.hovered.bg_fill = NAVY_INPUT;
+    visuals.widgets.hovered.weak_bg_fill = egui::Color32::from_rgb(42, 47, 66);
+    visuals.widgets.hovered.bg_stroke =
+        egui::Stroke::new(1.0, egui::Color32::from_rgb(86, 98, 128));
+    visuals.widgets.hovered.fg_stroke = egui::Stroke::new(1.0, egui::Color32::WHITE);
     visuals.widgets.hovered.corner_radius = egui::CornerRadius::same(6);
     visuals.widgets.hovered.expansion = 0.0;
 
-    visuals.widgets.active.bg_fill = GRAPHITE_DEEP;
-    visuals.widgets.active.weak_bg_fill = GRAPHITE_RAISED;
-    visuals.widgets.active.bg_stroke = egui::Stroke::new(1.0, HAIRLINE_FOCUS);
-    visuals.widgets.active.fg_stroke = egui::Stroke::new(1.0, TEXT_PRIMARY);
+    visuals.widgets.active.bg_fill = NAVY_INPUT;
+    visuals.widgets.active.weak_bg_fill = egui::Color32::from_rgb(33, 37, 52);
+    visuals.widgets.active.bg_stroke =
+        egui::Stroke::new(1.0, egui::Color32::from_rgb(82, 128, 240));
+    visuals.widgets.active.fg_stroke = egui::Stroke::new(1.0, egui::Color32::WHITE);
     visuals.widgets.active.corner_radius = egui::CornerRadius::same(6);
     visuals.widgets.active.expansion = 0.0;
 
-    visuals.selection.bg_fill = egui::Color32::from_rgba_unmultiplied(237, 237, 237, 40);
-    visuals.selection.stroke = egui::Stroke::new(1.0, TEXT_PRIMARY);
+    visuals.selection.bg_fill = egui::Color32::from_rgba_premultiplied(28, 47, 92, 96);
+    visuals.selection.stroke = egui::Stroke::new(1.0, egui::Color32::from_rgb(95, 140, 240));
 
     ctx.all_styles_mut(|style| {
         style.visuals = visuals.clone();
-        style.animation_time = 0.14; // 140ms hover/press transitions
+        style.animation_time = 0.14;
         style.spacing.item_spacing = egui::vec2(8.0, 8.0);
         style.spacing.button_padding = egui::vec2(12.0, 6.0);
         style.spacing.scroll.floating = true;
@@ -1197,8 +1134,7 @@ fn styled_button(
 ) -> eframe::egui::Response {
     use eframe::egui::{self, Color32};
 
-    let is_primary = matches!(kind, ButtonKind::Primary { .. });
-    let font_id = if is_primary {
+    let font_id = if matches!(kind, ButtonKind::PrimaryBlue { .. }) {
         font_semibold(13.0)
     } else {
         font_regular(13.0)
@@ -1206,8 +1142,8 @@ fn styled_button(
     let galley = ui
         .painter()
         .layout_no_wrap(label.to_string(), font_id.clone(), Color32::WHITE);
-    let has_plus = matches!(kind, ButtonKind::Primary { with_plus: true, .. });
-    let icon_extra = if has_plus { 24.0 } else { 0.0 }; // 16px icon box + 8px gap
+    let has_plus = matches!(kind, ButtonKind::PrimaryBlue { with_plus: true, .. });
+    let icon_extra = if has_plus { 18.0 } else { 0.0 };
     let desired = egui::vec2(
         (galley.size().x + icon_extra + 24.0).max(min_size.x),
         min_size.y,
@@ -1230,125 +1166,154 @@ fn styled_button(
         .animate_bool_responsive(response.id.with("hover"), hovered);
 
     if ui.is_rect_visible(rect) {
-        let (base_fill, hov_fill, base_border, hov_border, text_color, radius, show_specular) =
-            match kind {
-                ButtonKind::Primary { radius, .. } => {
-                    if !enabled {
-                        (
-                            GRAPHITE_RAISED,
-                            GRAPHITE_RAISED,
-                            HAIRLINE,
-                            HAIRLINE,
-                            TEXT_MUTED,
-                            radius,
-                            false,
-                        )
-                    } else if pressed {
-                        (
-                            Color32::from_rgb(216, 216, 220),
-                            Color32::from_rgb(216, 216, 220),
-                            Color32::TRANSPARENT,
-                            Color32::TRANSPARENT,
-                            GRAPHITE_BG,
-                            radius,
-                            false,
-                        )
-                    } else {
-                        (
-                            TEXT_PRIMARY,
-                            Color32::WHITE,
-                            Color32::TRANSPARENT,
-                            Color32::TRANSPARENT,
-                            GRAPHITE_BG,
-                            radius,
-                            false,
-                        )
-                    }
+        let (base_fill, hov_fill, base_border, hov_border, text_color, radius) = match kind {
+            ButtonKind::PrimaryBlue { radius, .. } => {
+                if !enabled {
+                    // Keep signature royal-blue identity even while Antigravity is running
+                    (
+                        Color32::from_rgb(58, 96, 194),
+                        Color32::from_rgb(58, 96, 194),
+                        Color32::from_rgb(76, 116, 214),
+                        Color32::from_rgb(76, 116, 214),
+                        Color32::from_rgb(218, 228, 250),
+                        radius,
+                    )
+                } else if pressed {
+                    (
+                        Color32::from_rgb(56, 98, 208),
+                        Color32::from_rgb(56, 98, 208),
+                        Color32::from_rgb(78, 122, 232),
+                        Color32::from_rgb(78, 122, 232),
+                        Color32::WHITE,
+                        radius,
+                    )
+                } else {
+                    (
+                        Color32::from_rgb(71, 119, 230),
+                        Color32::from_rgb(88, 134, 242),
+                        Color32::from_rgb(94, 140, 242),
+                        Color32::from_rgb(118, 160, 250),
+                        Color32::WHITE,
+                        radius,
+                    )
                 }
-                ButtonKind::Secondary { active, radius } => {
-                    if !enabled {
-                        (
-                            GRAPHITE_CARD,
-                            GRAPHITE_CARD,
-                            HAIRLINE,
-                            HAIRLINE,
-                            TEXT_MUTED,
-                            radius,
-                            false,
-                        )
-                    } else if active {
-                        (
-                            Color32::from_rgb(44, 44, 48),
-                            Color32::from_rgb(52, 52, 56),
-                            HAIRLINE_HOVER,
-                            HAIRLINE_FOCUS,
-                            TEXT_PRIMARY,
-                            radius,
-                            true,
-                        )
-                    } else if pressed {
-                        (
-                            GRAPHITE_CARD_ACTIVE,
-                            GRAPHITE_CARD_ACTIVE,
-                            HAIRLINE_HOVER,
-                            HAIRLINE_HOVER,
-                            TEXT_PRIMARY,
-                            radius,
-                            false,
-                        )
-                    } else {
-                        (
-                            GRAPHITE_RAISED,
-                            GRAPHITE_HOVER,
-                            HAIRLINE,
-                            HAIRLINE_HOVER,
-                            TEXT_PRIMARY,
-                            radius,
-                            true,
-                        )
-                    }
+            }
+            ButtonKind::HeaderOutline { active } => {
+                if active {
+                    // Clear cobalt active highlight so Manage toggle is immediately obvious
+                    (
+                        Color32::from_rgb(38, 60, 110),
+                        Color32::from_rgb(46, 72, 128),
+                        Color32::from_rgb(92, 138, 242),
+                        Color32::from_rgb(116, 158, 250),
+                        Color32::WHITE,
+                        8,
+                    )
+                } else if pressed {
+                    (
+                        Color32::from_rgb(24, 30, 44),
+                        Color32::from_rgb(24, 30, 44),
+                        Color32::from_rgb(68, 82, 108),
+                        Color32::from_rgb(68, 82, 108),
+                        TEXT_PRIMARY,
+                        8,
+                    )
+                } else {
+                    (
+                        Color32::from_rgb(29, 36, 52),
+                        Color32::from_rgb(39, 48, 68),
+                        Color32::from_rgb(66, 80, 106),
+                        Color32::from_rgb(92, 110, 142),
+                        Color32::from_rgb(224, 229, 240),
+                        8,
+                    )
                 }
-                ButtonKind::DangerSubtle { radius } => {
-                    if !enabled {
-                        (
-                            GRAPHITE_CARD,
-                            GRAPHITE_CARD,
-                            HAIRLINE,
-                            HAIRLINE,
-                            TEXT_MUTED,
-                            radius,
-                            false,
-                        )
-                    } else {
-                        (
-                            GRAPHITE_RAISED,
-                            Color32::from_rgb(46, 26, 28),
-                            HAIRLINE,
-                            Color32::from_rgba_unmultiplied(229, 72, 77, 92),
-                            if hovered {
-                                SEMANTIC_NEGATIVE
-                            } else {
-                                TEXT_SECONDARY
-                            },
-                            radius,
-                            true,
-                        )
-                    }
+            }
+            ButtonKind::BannerAction => {
+                if pressed {
+                    (
+                        Color32::from_rgb(114, 64, 51),
+                        Color32::from_rgb(114, 64, 51),
+                        Color32::from_rgb(140, 84, 69),
+                        Color32::from_rgb(140, 84, 69),
+                        Color32::from_rgb(246, 234, 230),
+                        6,
+                    )
+                } else {
+                    (
+                        Color32::from_rgb(134, 77, 62),
+                        Color32::from_rgb(152, 88, 72),
+                        Color32::from_rgb(160, 98, 82),
+                        Color32::from_rgb(180, 114, 96),
+                        Color32::from_rgb(246, 236, 233),
+                        6,
+                    )
                 }
-                ButtonKind::DangerSolid { radius } => (
-                    Color32::from_rgb(186, 52, 57),
-                    Color32::from_rgb(208, 62, 67),
-                    Color32::from_rgba_unmultiplied(255, 255, 255, 28),
-                    Color32::from_rgba_unmultiplied(255, 255, 255, 44),
-                    TEXT_PRIMARY,
-                    radius,
-                    false,
-                ),
-            };
+            }
+            ButtonKind::CardOutline => {
+                if !enabled {
+                    (
+                        Color32::from_rgb(28, 31, 44),
+                        Color32::from_rgb(28, 31, 44),
+                        Color32::from_rgb(46, 50, 68),
+                        Color32::from_rgb(46, 50, 68),
+                        Color32::from_rgb(112, 118, 138),
+                        6,
+                    )
+                } else if pressed {
+                    (
+                        Color32::from_rgb(27, 30, 43),
+                        Color32::from_rgb(27, 30, 43),
+                        Color32::from_rgb(68, 76, 102),
+                        Color32::from_rgb(68, 76, 102),
+                        TEXT_PRIMARY,
+                        6,
+                    )
+                } else {
+                    (
+                        Color32::from_rgb(35, 39, 54),
+                        Color32::from_rgb(45, 50, 68),
+                        Color32::from_rgb(58, 64, 86),
+                        Color32::from_rgb(84, 92, 120),
+                        Color32::from_rgb(218, 224, 238),
+                        6,
+                    )
+                }
+            }
+            ButtonKind::CardDangerOutline => {
+                if !enabled {
+                    (
+                        Color32::from_rgb(33, 29, 40),
+                        Color32::from_rgb(33, 29, 40),
+                        Color32::from_rgb(56, 44, 54),
+                        Color32::from_rgb(56, 44, 54),
+                        Color32::from_rgb(122, 94, 102),
+                        6,
+                    )
+                } else {
+                    (
+                        Color32::from_rgb(44, 31, 41),
+                        Color32::from_rgb(58, 38, 50),
+                        Color32::from_rgb(94, 58, 70),
+                        Color32::from_rgb(132, 78, 92),
+                        Color32::from_rgb(236, 142, 142),
+                        6,
+                    )
+                }
+            }
+            ButtonKind::CardDangerSolid => (
+                Color32::from_rgb(158, 62, 62),
+                Color32::from_rgb(180, 74, 74),
+                Color32::from_rgb(186, 84, 84),
+                Color32::from_rgb(208, 98, 98),
+                Color32::WHITE,
+                6,
+            ),
+        };
 
         let fill = lerp_color(base_fill, hov_fill, hover_t);
         let border = if focused {
-            HAIRLINE_FOCUS
+            Color32::from_rgb(116, 158, 250)
         } else {
             lerp_color(base_border, hov_border, hover_t)
         };
@@ -1356,38 +1321,25 @@ fn styled_button(
         let cr = egui::CornerRadius::same(radius);
         let painter = ui.painter();
         painter.rect_filled(rect, cr, fill);
-        if border != Color32::TRANSPARENT {
-            painter.rect_stroke(
-                rect,
-                cr,
-                egui::Stroke::new(1.0, border),
-                egui::StrokeKind::Inside,
-            );
-        }
-        if show_specular {
-            let inset = (radius as f32).max(4.0);
-            painter.line_segment(
-                [
-                    egui::pos2(rect.left() + inset, rect.top() + 1.0),
-                    egui::pos2(rect.right() - inset, rect.top() + 1.0),
-                ],
-                egui::Stroke::new(1.0, SPECULAR_TOP),
-            );
-        }
+        painter.rect_stroke(
+            rect,
+            cr,
+            egui::Stroke::new(1.0, border),
+            egui::StrokeKind::Inside,
+        );
 
         let colored_galley =
             painter.layout_no_wrap(label.to_string(), font_id, text_color);
         if has_plus {
-            // 16x16 uniform icon box + 8px gap to label, 1.5px stroke
-            let total_w = 16.0 + 6.0 + colored_galley.size().x;
+            let total_w = 10.0 + 7.0 + colored_galley.size().x;
             let start_x = rect.center().x - total_w * 0.5;
             let cy = rect.center().y;
-            let pcx = start_x + 8.0;
+            let pcx = start_x + 5.0;
             let stroke = egui::Stroke::new(1.5, text_color);
             painter.line_segment([egui::pos2(pcx - 4.5, cy), egui::pos2(pcx + 4.5, cy)], stroke);
             painter.line_segment([egui::pos2(pcx, cy - 4.5), egui::pos2(pcx, cy + 4.5)], stroke);
             let text_pos = egui::pos2(
-                start_x + 22.0,
+                start_x + 17.0,
                 cy - colored_galley.size().y * 0.5,
             );
             painter.galley(text_pos, colored_galley, text_color);
@@ -1403,112 +1355,156 @@ fn styled_button(
     response
 }
 
-// Uniform 16x16 line icon, 1.5px stroke, matching warning text role color
+// Crisp rounded amber warning triangle with dark exclamation mark matching uploaded design
 fn paint_warning_icon(ui: &mut eframe::egui::Ui) {
     use eframe::egui;
-    let (rect, _) = ui.allocate_exact_size(egui::vec2(16.0, 16.0), egui::Sense::hover());
+    let size = 16.0;
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(size, size), egui::Sense::hover());
     if !ui.is_rect_visible(rect) {
         return;
     }
     let painter = ui.painter();
-    let stroke = egui::Stroke::new(1.5, SEMANTIC_WARNING);
-    let top = egui::pos2(rect.center().x, rect.top() + 2.0);
-    let br = egui::pos2(rect.right() - 1.5, rect.bottom() - 2.0);
-    let bl = egui::pos2(rect.left() + 1.5, rect.bottom() - 2.0);
-    painter.line_segment([top, br], stroke);
-    painter.line_segment([br, bl], stroke);
-    painter.line_segment([bl, top], stroke);
-
+    let amber = egui::Color32::from_rgb(230, 162, 58);
+    let pad = 1.8;
+    let top = egui::pos2(rect.center().x, rect.top() + pad);
+    let br = egui::pos2(rect.right() - pad, rect.bottom() - pad);
+    let bl = egui::pos2(rect.left() + pad, rect.bottom() - pad);
+    painter.add(egui::Shape::convex_polygon(
+        vec![top, br, bl],
+        amber,
+        egui::Stroke::new(2.0, amber),
+    ));
     let cx = rect.center().x;
     painter.line_segment(
         [
-            egui::pos2(cx, rect.top() + 6.5),
-            egui::pos2(cx, rect.top() + 10.0),
+            egui::pos2(cx, rect.top() + 6.0),
+            egui::pos2(cx, rect.top() + 10.2),
         ],
-        stroke,
+        egui::Stroke::new(1.6, BANNER_BG),
     );
-    painter.circle_filled(egui::pos2(cx, rect.top() + 12.2), 0.85, SEMANTIC_WARNING);
+    painter.circle_filled(egui::pos2(cx, rect.top() + 12.6), 0.95, BANNER_BG);
 }
 
-// Credential-vault LED indicator: solid green when armed, quiet hollow ring when empty
-fn paint_vault_led(ui: &mut eframe::egui::Ui, armed: bool) {
+fn paint_status_dot(ui: &mut eframe::egui::Ui, color: eframe::egui::Color32) {
     use eframe::egui;
-    let (rect, _) = ui.allocate_exact_size(egui::vec2(8.0, 16.0), egui::Sense::hover());
-    if !ui.is_rect_visible(rect) {
-        return;
-    }
-    if armed {
-        ui.painter()
-            .circle_filled(rect.center(), 3.0, SEMANTIC_POSITIVE);
-    } else {
-        ui.painter().circle_stroke(
-            rect.center(),
-            2.5,
-            egui::Stroke::new(1.0, TEXT_MUTED),
-        );
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(8.0, 14.0), egui::Sense::hover());
+    if ui.is_rect_visible(rect) {
+        ui.painter().circle_filled(rect.center(), 3.2, color);
     }
 }
 
-// Signature detail: machined KVM hardware slot keycap (36x36, 6px nested radius, tabular mono index)
-fn paint_slot_keycap(ui: &mut eframe::egui::Ui, slot_number: usize, is_active: bool) {
+struct AvatarPalette {
+    bg: eframe::egui::Color32,
+    head: eframe::egui::Color32,
+    shoulders: eframe::egui::Color32,
+}
+
+fn avatar_palette_for(index: usize) -> AvatarPalette {
+    use eframe::egui::Color32;
+    const PALETTES: [AvatarPalette; 6] = [
+        // Card 1: Soft Lavender / Violet
+        AvatarPalette {
+            bg: Color32::from_rgb(186, 148, 248),
+            head: Color32::from_rgb(110, 66, 196),
+            shoulders: Color32::from_rgb(90, 48, 172),
+        },
+        // Card 2: Soft Mint / Teal
+        AvatarPalette {
+            bg: Color32::from_rgb(138, 212, 208),
+            head: Color32::from_rgb(54, 146, 143),
+            shoulders: Color32::from_rgb(38, 122, 120),
+        },
+        // Card 3: Sky / Cobalt
+        AvatarPalette {
+            bg: Color32::from_rgb(144, 184, 248),
+            head: Color32::from_rgb(56, 108, 206),
+            shoulders: Color32::from_rgb(40, 86, 178),
+        },
+        // Card 4: Soft Rose
+        AvatarPalette {
+            bg: Color32::from_rgb(242, 162, 184),
+            head: Color32::from_rgb(192, 74, 108),
+            shoulders: Color32::from_rgb(162, 56, 88),
+        },
+        // Card 5: Warm Gold
+        AvatarPalette {
+            bg: Color32::from_rgb(240, 196, 136),
+            head: Color32::from_rgb(188, 120, 42),
+            shoulders: Color32::from_rgb(158, 96, 26),
+        },
+        // Card 6: Sage / Emerald
+        AvatarPalette {
+            bg: Color32::from_rgb(154, 222, 174),
+            head: Color32::from_rgb(54, 150, 88),
+            shoulders: Color32::from_rgb(38, 124, 68),
+        },
+    ];
+    let p = &PALETTES[index % PALETTES.len()];
+    AvatarPalette {
+        bg: p.bg,
+        head: p.head,
+        shoulders: p.shoulders,
+    }
+}
+
+fn paint_profile_avatar(ui: &mut eframe::egui::Ui, index: usize) {
     use eframe::egui;
-    let (rect, _) = ui.allocate_exact_size(egui::vec2(36.0, 36.0), egui::Sense::hover());
+    let size = 40.0;
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(size, size), egui::Sense::hover());
     if !ui.is_rect_visible(rect) {
         return;
     }
+    let palette = avatar_palette_for(index);
     let painter = ui.painter();
-    let cr = egui::CornerRadius::same(6);
-    let fill = if is_active {
-        egui::Color32::from_rgb(26, 38, 32)
-    } else {
-        GRAPHITE_RAISED
-    };
-    let border = if is_active {
-        egui::Color32::from_rgba_unmultiplied(76, 195, 138, 88)
-    } else {
-        HAIRLINE
-    };
-    painter.rect_filled(rect, cr, fill);
-    painter.rect_stroke(
-        rect,
-        cr,
-        egui::Stroke::new(1.0, border),
-        egui::StrokeKind::Inside,
-    );
-    painter.line_segment(
-        [
-            egui::pos2(rect.left() + 5.0, rect.top() + 1.0),
-            egui::pos2(rect.right() - 5.0, rect.top() + 1.0),
-        ],
-        egui::Stroke::new(1.0, SPECULAR_TOP),
-    );
+    let center = rect.center();
+    let r = size * 0.5;
 
-    let label = format_slot_number(slot_number);
-    let ink = if is_active {
-        SEMANTIC_POSITIVE
-    } else {
-        TEXT_SECONDARY
-    };
-    let galley = painter.layout_no_wrap(label, font_mono(12.0), ink);
-    let pos = egui::pos2(
-        rect.center().x - galley.size().x * 0.5,
-        rect.center().y - galley.size().y * 0.5,
+    painter.circle_filled(center, r, palette.bg);
+
+    let start_angle = 36.0_f32.to_radians();
+    let end_angle = std::f32::consts::PI - start_angle;
+    let mut pts = Vec::with_capacity(28);
+    let arc_steps = 14;
+    for s in 0..=arc_steps {
+        let t = s as f32 / arc_steps as f32;
+        let a = start_angle + t * (end_angle - start_angle);
+        pts.push(egui::pos2(
+            center.x + r * a.cos(),
+            center.y + r * a.sin(),
+        ));
+    }
+    let chord_half_w = r * start_angle.cos();
+    let base_y = center.y + r * start_angle.sin();
+    let peak_lift = r * 0.36;
+    let top_steps = 12;
+    for s in 1..top_steps {
+        let t = s as f32 / top_steps as f32;
+        let phi = std::f32::consts::PI * (1.0 - t);
+        pts.push(egui::pos2(
+            center.x + chord_half_w * phi.cos(),
+            base_y - peak_lift * phi.sin(),
+        ));
+    }
+    painter.add(egui::Shape::convex_polygon(
+        pts,
+        palette.shoulders,
+        egui::Stroke::NONE,
+    ));
+
+    painter.circle_filled(
+        egui::pos2(center.x, center.y - r * 0.16),
+        r * 0.31,
+        palette.head,
     );
-    painter.galley(pos, galley, ink);
 }
 
-fn format_slot_number(slot_number: usize) -> String {
-    format!("{slot_number:02}")
-}
-
-// Flat dark-graphite app window mark (no hue gradients or glows)
 fn build_app_icon() -> eframe::egui::IconData {
     let width: u32 = 32;
     let height: u32 = 32;
     let mut rgba = vec![0u8; (width * height * 4) as usize];
     let half = 15.5_f32;
     let box_half = 14.0_f32;
-    let corner_r = 6.0_f32;
+    let corner_r = 6.5_f32;
 
     for y in 0..height {
         for x in 0..width {
@@ -1523,40 +1519,28 @@ fn build_app_icon() -> eframe::egui::IconData {
                 continue;
             }
 
-            // Flat dark graphite tile (#19191b) with subtle 1px inner hairline (#2e2e32)
-            let is_border = sdf_box > -1.2;
-            let (mut r, mut g, mut b) = if is_border {
-                (46u8, 46u8, 50u8)
-            } else {
-                (25u8, 25u8, 27u8)
-            };
+            let grad = ((px + py) / 64.0).clamp(0.0, 1.0);
+            let mut r = 68.0 + grad * 68.0;
+            let mut g = 132.0 - grad * 52.0;
+            let mut b = 248.0 - grad * 12.0;
 
-            // Flat off-white (#ededed) geometric "A" mark
             let nx = (px - 16.0) / 14.0;
-            let ny = (py - 15.5) / 14.0;
+            let ny = (py - 16.0) / 14.0;
             let outer_tri =
-                (ny + 0.58 >= 0.0) && (ny <= 0.54) && (nx.abs() <= (ny + 0.62) * 0.50);
-            let inner_cut = (ny >= 0.16) && (nx.abs() <= (ny - 0.08) * 0.46);
+                (ny + 0.62 >= 0.0) && (ny <= 0.60) && (nx.abs() <= (ny + 0.66) * 0.52);
+            let inner_cut = (ny >= 0.18) && (nx.abs() <= (ny - 0.08) * 0.48);
             let crossbar_hole =
-                (ny >= -0.20) && (ny <= 0.02) && (nx.abs() <= (ny + 0.34) * 0.28);
+                (ny >= -0.22) && (ny <= 0.02) && (nx.abs() <= (ny + 0.36) * 0.30);
             if outer_tri && !inner_cut && !crossbar_hole {
-                r = 237;
-                g = 237;
-                b = 237;
-            }
-
-            // Small armed LED dot at base (#4cc38a)
-            let led_dist = ((px - 16.0).powi(2) + (py - 25.5).powi(2)).sqrt();
-            if led_dist <= 1.6 {
-                r = 76;
-                g = 195;
-                b = 138;
+                r = 246.0;
+                g = 249.0;
+                b = 255.0;
             }
 
             let idx = ((y * width + x) * 4) as usize;
-            rgba[idx] = r;
-            rgba[idx + 1] = g;
-            rgba[idx + 2] = b;
+            rgba[idx] = r as u8;
+            rgba[idx + 1] = g as u8;
+            rgba[idx + 2] = b as u8;
             rgba[idx + 3] = (box_alpha * 255.0) as u8;
         }
     }
@@ -1576,13 +1560,13 @@ fn format_profile_count(count: usize) -> String {
     }
 }
 
-fn card_login_parts(account: &str, login: Option<&str>) -> (String, String, bool) {
+fn card_login_summary(account: &str, login: Option<&str>) -> (String, bool) {
     match login {
-        None => (account.to_string(), "login not saved".to_string(), false),
+        None => (format!("{account} · login: not saved"), false),
         Some(email) if email.eq_ignore_ascii_case(account) => {
-            (account.to_string(), "login saved".to_string(), true)
+            (format!("{account} · login: saved"), true)
         }
-        Some(email) => (account.to_string(), format!("login {email}"), true),
+        Some(email) => (format!("{account} · login: {email}"), true),
     }
 }
 
@@ -1602,8 +1586,8 @@ fn run_gui() {
     let options = eframe::NativeOptions {
         viewport: eframe::egui::ViewportBuilder::default()
             .with_title(WINDOW_TITLE)
-            .with_inner_size([520.0, 440.0])
-            .with_min_inner_size([420.0, 280.0])
+            .with_inner_size([560.0, 440.0])
+            .with_min_inner_size([460.0, 280.0])
             .with_icon(std::sync::Arc::new(build_app_icon())),
         ..Default::default()
     };
@@ -2988,28 +2972,16 @@ mod tests {
     #[test]
     fn formats_card_login_and_footer_status() {
         assert_eq!(
-            card_login_parts("veynisimmortal@gmail.com", Some("veynisimmortal@gmail.com")),
-            (
-                "veynisimmortal@gmail.com".to_string(),
-                "login saved".to_string(),
-                true
-            )
+            card_login_summary("veynisimmortal@gmail.com", Some("veynisimmortal@gmail.com")),
+            ("veynisimmortal@gmail.com · login: saved".to_string(), true)
         );
         assert_eq!(
-            card_login_parts("a@example.com", Some("B@EXAMPLE.COM")),
-            (
-                "a@example.com".to_string(),
-                "login B@EXAMPLE.COM".to_string(),
-                true
-            )
+            card_login_summary("a@example.com", Some("B@EXAMPLE.COM")),
+            ("a@example.com · login: B@EXAMPLE.COM".to_string(), true)
         );
         assert_eq!(
-            card_login_parts("(not signed in)", None),
-            (
-                "(not signed in)".to_string(),
-                "login not saved".to_string(),
-                false
-            )
+            card_login_summary("(not signed in)", None),
+            ("(not signed in) · login: not saved".to_string(), false)
         );
 
         assert_eq!(format_profile_count(1), "1 profile");
@@ -3026,15 +2998,15 @@ mod tests {
     }
 
     #[test]
-    fn builds_flat_app_icon_and_tabular_slot_numbers() {
+    fn builds_valid_app_icon_and_distinct_avatars() {
         let icon = build_app_icon();
         assert_eq!(icon.width, 32);
         assert_eq!(icon.height, 32);
         assert_eq!(icon.rgba.len(), 32 * 32 * 4);
         assert!(icon.rgba.chunks_exact(4).any(|px| px[3] > 0));
 
-        assert_eq!(format_slot_number(1), "01");
-        assert_eq!(format_slot_number(2), "02");
-        assert_eq!(format_slot_number(12), "12");
+        let p1 = avatar_palette_for(0);
+        let p2 = avatar_palette_for(1);
+        assert_ne!(p1.bg, p2.bg);
     }
 }
