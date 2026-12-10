@@ -80,10 +80,9 @@ struct PlacedWindow {
 }
 
 struct PendingRestore {
-    dir: PathBuf,
     windows: Vec<CapturedWindow>,
     placed: Vec<PlacedWindow>,
-    spawned: usize,
+    last_spawn_try: Option<Instant>,
     deadline: Instant,
     last_step: Instant,
 }
@@ -229,11 +228,16 @@ impl App {
             self.pending_restore = None;
             return;
         }
-        if r.placed.len() == r.spawned && r.spawned < r.windows.len() {
-            if launch_new_window(&r.dir).is_ok() {
-                r.spawned += 1;
-            } else {
-                self.pending_restore = None;
+        // Antigravity ignores --new-window on second-instance; extra windows open via Ctrl+Shift+N
+        // once Window 1's language server has booted (~1.5s after appearing).
+        if let Some(first) = r.placed.first() {
+            let ready = first.placed_at.elapsed() >= Duration::from_millis(1500);
+            let cooldown_ok = r
+                .last_spawn_try
+                .is_none_or(|t| t.elapsed() >= Duration::from_millis(1500));
+            if r.placed.len() < r.windows.len() && ready && cooldown_ok {
+                trigger_new_window(first.hwnd);
+                r.last_spawn_try = Some(Instant::now());
             }
         }
     }
@@ -344,11 +348,10 @@ impl eframe::App for App {
                         self.open(idx);
                         if self.running && !windows.is_empty() {
                             self.pending_restore = Some(PendingRestore {
-                                dir: target_dir,
                                 windows,
                                 placed: Vec::new(),
-                                spawned: 1,
-                                deadline: Instant::now() + Duration::from_secs(15),
+                                last_spawn_try: None,
+                                deadline: Instant::now() + Duration::from_secs(20),
                                 last_step: Instant::now(),
                             });
                         }
@@ -802,6 +805,11 @@ const SW_RESTORE: i32 = 9;
 const SWP_NOZORDER: u32 = 0x0004;
 const SWP_NOACTIVATE: u32 = 0x0010;
 const MONITOR_DEFAULTTONEAREST: u32 = 2;
+const INPUT_KEYBOARD: u32 = 1;
+const KEYEVENTF_KEYUP: u32 = 0x0002;
+const VK_SHIFT: u16 = 0x10;
+const VK_CONTROL: u16 = 0x11;
+const VK_N: u16 = 0x4E;
 const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;
 const TH32CS_SNAPPROCESS: u32 = 0x0000_0002;
 const INVALID_HANDLE_VALUE: isize = -1;
@@ -822,6 +830,27 @@ struct MonitorInfo {
     rc_monitor: Rect,
     rc_work: Rect,
     dw_flags: u32,
+}
+
+#[repr(C)]
+struct KeybdInput {
+    w_vk: u16,
+    w_scan: u16,
+    dw_flags: u32,
+    time: u32,
+    dw_extra_info: usize,
+}
+
+#[repr(C)]
+union InputUnion {
+    ki: std::mem::ManuallyDrop<KeybdInput>,
+    _pad: [u64; 4],
+}
+
+#[repr(C)]
+struct Input {
+    type_: u32,
+    u: InputUnion,
 }
 
 #[derive(Clone, Copy)]
@@ -871,6 +900,7 @@ extern "system" {
         flags: u32,
     ) -> i32;
     fn GetDpiForWindow(hwnd: isize) -> u32;
+    fn SendInput(c_inputs: u32, p_inputs: *const Input, cb_size: i32) -> u32;
 }
 
 #[allow(non_snake_case)]
@@ -1118,19 +1148,46 @@ fn is_antigravity_image(path: &str) -> bool {
         .is_some_and(|name| name.eq_ignore_ascii_case("Antigravity.exe"))
 }
 
+fn key_input(vk: u16, key_up: bool) -> Input {
+    Input {
+        type_: INPUT_KEYBOARD,
+        u: InputUnion {
+            ki: std::mem::ManuallyDrop::new(KeybdInput {
+                w_vk: vk,
+                w_scan: 0,
+                dw_flags: if key_up { KEYEVENTF_KEYUP } else { 0 },
+                time: 0,
+                dw_extra_info: 0,
+            }),
+        },
+    }
+}
+
+// Antigravity opens additional windows via Ctrl+Shift+N on a focused Hub window.
+fn trigger_new_window(hwnd: isize) {
+    let inputs = [
+        key_input(VK_CONTROL, false),
+        key_input(VK_SHIFT, false),
+        key_input(VK_N, false),
+        key_input(VK_N, true),
+        key_input(VK_SHIFT, true),
+        key_input(VK_CONTROL, true),
+    ];
+    // SAFETY: valid top-level window handle and correctly sized INPUT array.
+    unsafe {
+        SetForegroundWindow(hwnd);
+        SendInput(
+            inputs.len() as u32,
+            inputs.as_ptr(),
+            std::mem::size_of::<Input>() as i32,
+        );
+    }
+}
+
 fn launch(p: &Profile) -> io::Result<()> {
     let exe = require_exe()?;
     Command::new(&exe)
         .arg(format!("--user-data-dir={}", p.dir.display()))
-        .spawn()?;
-    Ok(())
-}
-
-fn launch_new_window(dir: &Path) -> io::Result<()> {
-    let exe = require_exe()?;
-    Command::new(&exe)
-        .arg(format!("--user-data-dir={}", dir.display()))
-        .arg("--new-window")
         .spawn()?;
     Ok(())
 }
@@ -1527,6 +1584,8 @@ mod tests {
         assert!(!is_antigravity_exe_name(&to_wide("notepad.exe")));
         #[cfg(target_pointer_width = "64")]
         assert_eq!(std::mem::size_of::<ProcessEntry32W>(), 568);
+        #[cfg(target_pointer_width = "64")]
+        assert_eq!(std::mem::size_of::<Input>(), 40);
         assert_eq!(std::mem::size_of::<MonitorInfo>(), 40);
     }
 
