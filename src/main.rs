@@ -108,7 +108,10 @@ impl App {
         }
 
         let (profiles, mut status) = match discover_profiles() {
-            Ok(p) if p.is_empty() => (p, "No profiles found. Use 'New profile'.".to_string()),
+            Ok(p) if p.is_empty() => (
+                p,
+                "No profiles yet. Click 'New profile' to create one.".to_string(),
+            ),
             Ok(p) => {
                 let n = p.len();
                 (p, format!("{n} profile(s)."))
@@ -383,191 +386,449 @@ impl eframe::App for App {
         }
         let can_launch = !self.running;
 
-        egui::CentralPanel::default().show(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.label(egui::RichText::new("agy-switch").heading());
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui
-                        .selectable_label(self.managing, "Manage")
-                        .clicked()
-                    {
-                        toggle_manage = true;
-                    }
-                    if ui.button("Refresh").clicked() {
-                        do_refresh = true;
-                    }
-                    if ui
-                        .add_enabled(can_launch, egui::Button::new("New profile"))
-                        .clicked()
-                    {
-                        do_new = true;
-                    }
+        // Docked footer status bar
+        egui::Panel::bottom("footer_status_bar")
+            .resizable(false)
+            .show_separator_line(false)
+            .exact_size(34.0)
+            .frame(
+                egui::Frame::new()
+                    .fill(THEME_FOOTER_BG)
+                    .inner_margin(egui::Margin::symmetric(18, 8)),
+            )
+            .show(ui, |ui| {
+                let top_rect = ui.max_rect();
+                ui.painter().line_segment(
+                    [
+                        egui::pos2(top_rect.left() - 18.0, top_rect.top() - 8.0),
+                        egui::pos2(top_rect.right() + 18.0, top_rect.top() - 8.0),
+                    ],
+                    egui::Stroke::new(1.0, THEME_DIVIDER),
+                );
+                let footer_text = format_footer_status(self.profiles.len(), &self.status);
+                let is_err = self.status.starts_with("error:")
+                    || self.status.starts_with("could not");
+                let text_color = if is_err {
+                    egui::Color32::from_rgb(228, 126, 120)
+                } else {
+                    THEME_TEXT_MUTED
+                };
+                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                    ui.add(
+                        egui::Label::new(
+                            egui::RichText::new(footer_text)
+                                .size(12.2)
+                                .color(text_color),
+                        )
+                        .truncate(),
+                    );
                 });
             });
-            ui.add_space(6.0);
-            ui.separator();
-            ui.add_space(6.0);
 
-            if self.running {
-                ui.horizontal(|ui| {
-                    if self.pending_switch.is_some() {
-                        ui.colored_label(
-                            egui::Color32::from_rgb(224, 168, 74),
-                            "Switching profile — waiting for Antigravity to close…",
-                        );
-                        if ui.button("Cancel").clicked() {
-                            cancel_switch = true;
+        egui::CentralPanel::default()
+            .frame(
+                egui::Frame::new()
+                    .fill(THEME_BG)
+                    .inner_margin(egui::Margin {
+                        left: 18,
+                        right: 18,
+                        top: 16,
+                        bottom: 10,
+                    }),
+            )
+            .show(ui, |ui| {
+                // 1. Header Bar
+                ui.scope(|ui| {
+                    ui.set_min_height(30.0);
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.spacing_mut().item_spacing.x = 7.0;
+                        if styled_button(
+                            ui,
+                            "Manage",
+                            ButtonKind::HeaderOutline {
+                                active: self.managing,
+                            },
+                            egui::vec2(66.0, 29.0),
+                            true,
+                        )
+                        .clicked()
+                        {
+                            toggle_manage = true;
                         }
-                    } else {
-                        ui.colored_label(
-                            egui::Color32::from_rgb(224, 168, 74),
-                            "Antigravity is running — click Switch on a profile, or close all.",
-                        );
-                        if ui.button("Close all").clicked() {
-                            do_close_all = true;
+                        if styled_button(
+                            ui,
+                            "Refresh",
+                            ButtonKind::HeaderOutline { active: false },
+                            egui::vec2(66.0, 29.0),
+                            true,
+                        )
+                        .clicked()
+                        {
+                            do_refresh = true;
                         }
-                    }
+                        let new_resp = styled_button(
+                            ui,
+                            "New profile",
+                            ButtonKind::PrimaryBlue { with_plus: true },
+                            egui::vec2(106.0, 29.0),
+                            can_launch,
+                        );
+                        if new_resp.clicked() {
+                            do_new = true;
+                        } else if !can_launch {
+                            new_resp.on_hover_text(
+                                "Close Antigravity before creating a new profile.",
+                            );
+                        }
+
+                        ui.with_layout(
+                            egui::Layout::left_to_right(egui::Align::Center),
+                            |ui| {
+                                ui.add(
+                                    egui::Label::new(
+                                        egui::RichText::new(WINDOW_TITLE)
+                                            .size(19.0)
+                                            .color(THEME_TEXT_PRIMARY),
+                                    )
+                                    .truncate(),
+                                );
+                            },
+                        );
+                    });
                 });
-                ui.add_space(6.0);
-            }
 
-            egui::ScrollArea::vertical()
-                .auto_shrink([false, false])
-                .show(ui, |ui| {
-                    if self.profiles.is_empty() {
-                        ui.label("No profiles yet. Click 'New profile' to create one.");
-                        return;
-                    }
-                    for (i, p) in self.profiles.iter().enumerate() {
-                        let confirming = self.confirm_delete.as_deref() == Some(p.name.as_str());
-                        let editing = self.edit_name.as_deref() == Some(p.name.as_str());
-                        let is_active =
-                            self.running && self.active.as_deref() == Some(p.name.as_str());
-                        egui::Frame::group(ui.style())
-                            .inner_margin(egui::Margin::symmetric(10, 8))
-                            .show(ui, |ui| {
-                                ui.horizontal(|ui| {
-                                    ui.vertical(|ui| {
-                                        ui.horizontal(|ui| {
-                                            ui.label(egui::RichText::new(p.display()).strong());
-                                            if is_active {
-                                                ui.colored_label(
-                                                    egui::Color32::from_rgb(92, 198, 122),
-                                                    "● Active",
-                                                );
-                                            }
-                                            if let Some(last_used) = p.last_used {
-                                                let ago = format_relative_time(
-                                                    last_used,
-                                                    SystemTime::now(),
-                                                );
-                                                ui.label(
-                                                    egui::RichText::new(format!("· {ago}"))
-                                                        .small()
-                                                        .weak(),
-                                                );
-                                            }
-                                        });
-                                        if editing {
-                                            let response = ui.add(
-                                                egui::TextEdit::singleline(&mut self.edit_text)
-                                                    .desired_width(200.0)
-                                                    .hint_text("profile name"),
-                                            );
-                                            if self.focus_edit {
-                                                response.request_focus();
-                                                self.focus_edit = false;
-                                            }
-                                            if response.lost_focus()
-                                                && ui.input(|i| {
-                                                    i.key_pressed(egui::Key::Enter)
-                                                })
-                                            {
-                                                rename_save = true;
-                                            }
-                                        } else if confirming {
-                                            ui.colored_label(
-                                                egui::Color32::from_rgb(220, 96, 96),
-                                                "Delete this profile and its saved data?",
-                                            );
-                                        } else {
-                                            let detail = format_profile_detail(
-                                                &p.account,
-                                                p.login.as_deref(),
-                                            );
-                                            ui.label(
-                                                egui::RichText::new(detail).monospace().weak(),
-                                            );
+                ui.add_space(14.0);
+
+                // 2. Running Warning Banner
+                if self.running {
+                    egui::Frame::new()
+                        .fill(THEME_BANNER_BG)
+                        .stroke(egui::Stroke::new(1.0, THEME_BANNER_BORDER))
+                        .corner_radius(egui::CornerRadius::same(8))
+                        .inner_margin(egui::Margin::symmetric(12, 8))
+                        .show(ui, |ui| {
+                            ui.set_min_height(26.0);
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    if self.pending_switch.is_some() {
+                                        if styled_button(
+                                            ui,
+                                            "Cancel",
+                                            ButtonKind::BannerAction,
+                                            egui::vec2(70.0, 26.0),
+                                            true,
+                                        )
+                                        .clicked()
+                                        {
+                                            cancel_switch = true;
                                         }
+                                    } else if styled_button(
+                                        ui,
+                                        "Close all",
+                                        ButtonKind::BannerAction,
+                                        egui::vec2(72.0, 26.0),
+                                        true,
+                                    )
+                                    .clicked()
+                                    {
+                                        do_close_all = true;
+                                    }
+
+                                    ui.with_layout(
+                                        egui::Layout::left_to_right(egui::Align::Center),
+                                        |ui| {
+                                            ui.spacing_mut().item_spacing.x = 8.0;
+                                            paint_warning_icon(ui, 15.0);
+                                            let msg = if self.pending_switch.is_some() {
+                                                "Switching profile — waiting for Antigravity to close…"
+                                            } else {
+                                                "Antigravity is running — close it before opening another profile."
+                                            };
+                                            ui.add(
+                                                egui::Label::new(
+                                                    egui::RichText::new(msg)
+                                                        .size(12.2)
+                                                        .color(THEME_BANNER_TEXT),
+                                                )
+                                                .truncate(),
+                                            );
+                                        },
+                                    );
+                                },
+                            );
+                        });
+                    ui.add_space(12.0);
+                }
+
+                // 3. Profile Card List
+                egui::ScrollArea::vertical()
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        if self.profiles.is_empty() {
+                            egui::Frame::new()
+                                .fill(THEME_CARD_BG)
+                                .stroke(egui::Stroke::new(1.0, THEME_CARD_BORDER))
+                                .corner_radius(egui::CornerRadius::same(10))
+                                .inner_margin(egui::Margin::symmetric(18, 24))
+                                .show(ui, |ui| {
+                                    ui.vertical_centered(|ui| {
+                                        ui.label(
+                                            egui::RichText::new(
+                                                "No profiles yet. Click 'New profile' to create one.",
+                                            )
+                                            .size(13.2)
+                                            .color(THEME_TEXT_MUTED),
+                                        );
                                     });
+                                });
+                            return;
+                        }
+
+                        for (i, p) in self.profiles.iter().enumerate() {
+                            let confirming =
+                                self.confirm_delete.as_deref() == Some(p.name.as_str());
+                            let editing = self.edit_name.as_deref() == Some(p.name.as_str());
+                            let is_active = self.running
+                                && self.active.as_deref() == Some(p.name.as_str());
+
+                            let border_color = if confirming {
+                                egui::Color32::from_rgb(122, 58, 64)
+                            } else if editing {
+                                egui::Color32::from_rgb(71, 119, 230)
+                            } else if is_active {
+                                egui::Color32::from_rgb(56, 98, 84)
+                            } else {
+                                THEME_CARD_BORDER
+                            };
+
+                            egui::Frame::new()
+                                .fill(THEME_CARD_BG)
+                                .stroke(egui::Stroke::new(1.0, border_color))
+                                .corner_radius(egui::CornerRadius::same(10))
+                                .inner_margin(egui::Margin::symmetric(14, 12))
+                                .show(ui, |ui| {
+                                    ui.set_min_height(40.0);
                                     ui.with_layout(
                                         egui::Layout::right_to_left(egui::Align::Center),
                                         |ui| {
+                                            ui.spacing_mut().item_spacing.x = 6.0;
                                             if confirming {
-                                                if ui.button("Delete").clicked() {
+                                                if styled_button(
+                                                    ui,
+                                                    "Delete",
+                                                    ButtonKind::CardDangerSolid,
+                                                    egui::vec2(62.0, 28.0),
+                                                    true,
+                                                )
+                                                .clicked()
+                                                {
                                                     delete_idx = Some(i);
                                                 }
-                                                if ui.button("Cancel").clicked() {
+                                                if styled_button(
+                                                    ui,
+                                                    "Cancel",
+                                                    ButtonKind::CardOutline,
+                                                    egui::vec2(62.0, 28.0),
+                                                    true,
+                                                )
+                                                .clicked()
+                                                {
                                                     cancel_delete = true;
                                                 }
                                             } else if editing {
-                                                if ui.button("Save").clicked() {
+                                                if styled_button(
+                                                    ui,
+                                                    "Save",
+                                                    ButtonKind::PrimaryBlue { with_plus: false },
+                                                    egui::vec2(58.0, 28.0),
+                                                    true,
+                                                )
+                                                .clicked()
+                                                {
                                                     rename_save = true;
                                                 }
-                                                if ui.button("Cancel").clicked() {
+                                                if styled_button(
+                                                    ui,
+                                                    "Cancel",
+                                                    ButtonKind::CardOutline,
+                                                    egui::vec2(62.0, 28.0),
+                                                    true,
+                                                )
+                                                .clicked()
+                                                {
                                                     rename_cancel = true;
                                                 }
                                             } else if self.managing {
-                                                if ui
-                                                    .add_enabled(
-                                                        can_launch,
-                                                        egui::Button::new("Rename"),
-                                                    )
-                                                    .clicked()
+                                                if styled_button(
+                                                    ui,
+                                                    "Rename",
+                                                    ButtonKind::CardOutline,
+                                                    egui::vec2(66.0, 28.0),
+                                                    can_launch,
+                                                )
+                                                .clicked()
                                                 {
                                                     rename_idx = Some(i);
                                                 }
-                                                if ui
-                                                    .add_enabled(
-                                                        can_launch,
-                                                        egui::Button::new("Delete"),
-                                                    )
-                                                    .clicked()
+                                                if styled_button(
+                                                    ui,
+                                                    "Delete",
+                                                    ButtonKind::CardDangerOutline,
+                                                    egui::vec2(62.0, 28.0),
+                                                    can_launch,
+                                                )
+                                                .clicked()
                                                 {
                                                     confirm_idx = Some(i);
                                                 }
                                             } else if self.running {
-                                                let label = if is_active { "Running" } else { "Switch" };
-                                                if ui
-                                                    .add_enabled(
-                                                        !is_active,
-                                                        egui::Button::new(label)
-                                                            .min_size(egui::vec2(72.0, 28.0)),
-                                                    )
-                                                    .clicked()
+                                                let label =
+                                                    if is_active { "Running" } else { "Switch" };
+                                                if styled_button(
+                                                    ui,
+                                                    label,
+                                                    ButtonKind::CardOutline,
+                                                    egui::vec2(66.0, 28.0),
+                                                    !is_active,
+                                                )
+                                                .clicked()
                                                 {
                                                     switch_idx = Some(i);
                                                 }
-                                            } else if ui
-                                                .add(
-                                                    egui::Button::new("Open")
-                                                        .min_size(egui::vec2(72.0, 28.0)),
-                                                )
-                                                .clicked()
+                                            } else if styled_button(
+                                                ui,
+                                                "Open",
+                                                ButtonKind::CardOutline,
+                                                egui::vec2(66.0, 28.0),
+                                                true,
+                                            )
+                                            .clicked()
                                             {
                                                 open_idx = Some(i);
                                             }
+
+                                            ui.with_layout(
+                                                egui::Layout::left_to_right(egui::Align::Center),
+                                                |ui| {
+                                                    ui.spacing_mut().item_spacing.x = 12.0;
+                                                    paint_profile_avatar(ui, &p.name, i);
+
+                                                    ui.vertical(|ui| {
+                                                        ui.spacing_mut().item_spacing.y = 3.0;
+                                                        ui.horizontal(|ui| {
+                                                            ui.spacing_mut().item_spacing.x = 6.0;
+                                                            ui.label(
+                                                                egui::RichText::new(p.display())
+                                                                    .size(15.2)
+                                                                    .strong()
+                                                                    .color(THEME_TEXT_PRIMARY),
+                                                            );
+                                                            if let Some(last_used) = p.last_used {
+                                                                let ago = format_relative_time(
+                                                                    last_used,
+                                                                    SystemTime::now(),
+                                                                );
+                                                                ui.label(
+                                                                    egui::RichText::new(format!(
+                                                                        "· {ago}"
+                                                                    ))
+                                                                    .size(12.2)
+                                                                    .color(THEME_TEXT_MUTED),
+                                                                );
+                                                            }
+                                                            if is_active {
+                                                                ui.label(
+                                                                    egui::RichText::new("● Active")
+                                                                        .size(11.5)
+                                                                        .color(THEME_STATUS_GREEN),
+                                                                );
+                                                            }
+                                                        });
+
+                                                        if editing {
+                                                            let avail =
+                                                                (ui.available_width() - 8.0)
+                                                                    .clamp(120.0, 220.0);
+                                                            let response = ui.add(
+                                                                egui::TextEdit::singleline(
+                                                                    &mut self.edit_text,
+                                                                )
+                                                                .desired_width(avail)
+                                                                .font(egui::FontId::proportional(
+                                                                    12.8,
+                                                                ))
+                                                                .hint_text("Profile display name"),
+                                                            );
+                                                            if self.focus_edit {
+                                                                response.request_focus();
+                                                                self.focus_edit = false;
+                                                            }
+                                                            if ui.input(|inp| {
+                                                                inp.key_pressed(egui::Key::Escape)
+                                                            }) {
+                                                                rename_cancel = true;
+                                                            } else if response.lost_focus()
+                                                                && ui.input(|inp| {
+                                                                    inp.key_pressed(
+                                                                        egui::Key::Enter,
+                                                                    )
+                                                                })
+                                                            {
+                                                                rename_save = true;
+                                                            }
+                                                        } else if confirming {
+                                                            ui.label(
+                                                                egui::RichText::new(
+                                                                    "Delete this profile and its saved data?",
+                                                                )
+                                                                .size(12.2)
+                                                                .color(egui::Color32::from_rgb(
+                                                                    232, 108, 108,
+                                                                )),
+                                                            );
+                                                        } else {
+                                                            let (summary, has_saved_login) =
+                                                                card_login_summary(
+                                                                    &p.account,
+                                                                    p.login.as_deref(),
+                                                                );
+                                                            ui.horizontal(|ui| {
+                                                                ui.spacing_mut().item_spacing.x =
+                                                                    6.0;
+                                                                ui.add(
+                                                                    egui::Label::new(
+                                                                        egui::RichText::new(
+                                                                            summary,
+                                                                        )
+                                                                        .font(
+                                                                            egui::FontId::monospace(
+                                                                                12.0,
+                                                                            ),
+                                                                        )
+                                                                        .color(THEME_TEXT_SUBTLE),
+                                                                    )
+                                                                    .truncate(),
+                                                                );
+                                                                if has_saved_login {
+                                                                    paint_status_dot(
+                                                                        ui,
+                                                                        THEME_STATUS_GREEN,
+                                                                    );
+                                                                }
+                                                            });
+                                                        }
+                                                    });
+                                                },
+                                            );
                                         },
                                     );
                                 });
-                            });
-                        ui.add_space(6.0);
-                    }
-                });
 
-            ui.separator();
-            ui.label(egui::RichText::new(&self.status).small().weak());
-        });
+                            ui.add_space(9.0);
+                        }
+                    });
+            });
 
         if cancel_switch {
             self.pending_switch = None;
@@ -627,17 +888,579 @@ impl eframe::App for App {
     }
 }
 
+const WINDOW_TITLE: &str = "Antigravity Launcher";
+
+// ---------- UI theme & custom widgets ----------
+
+const THEME_BG: eframe::egui::Color32 = eframe::egui::Color32::from_rgb(21, 23, 35);
+const THEME_FOOTER_BG: eframe::egui::Color32 = eframe::egui::Color32::from_rgb(19, 21, 32);
+const THEME_DIVIDER: eframe::egui::Color32 = eframe::egui::Color32::from_rgb(36, 40, 56);
+const THEME_CARD_BG: eframe::egui::Color32 = eframe::egui::Color32::from_rgb(31, 33, 46);
+const THEME_CARD_BORDER: eframe::egui::Color32 = eframe::egui::Color32::from_rgb(44, 47, 64);
+const THEME_TEXT_PRIMARY: eframe::egui::Color32 = eframe::egui::Color32::from_rgb(241, 243, 249);
+const THEME_TEXT_SUBTLE: eframe::egui::Color32 = eframe::egui::Color32::from_rgb(146, 152, 168);
+const THEME_TEXT_MUTED: eframe::egui::Color32 = eframe::egui::Color32::from_rgb(130, 136, 154);
+const THEME_BANNER_BG: eframe::egui::Color32 = eframe::egui::Color32::from_rgb(56, 42, 23);
+const THEME_BANNER_BORDER: eframe::egui::Color32 = eframe::egui::Color32::from_rgb(112, 80, 38);
+const THEME_BANNER_TEXT: eframe::egui::Color32 = eframe::egui::Color32::from_rgb(226, 164, 68);
+const THEME_STATUS_GREEN: eframe::egui::Color32 = eframe::egui::Color32::from_rgb(74, 198, 138);
+
+#[derive(Clone, Copy)]
+enum ButtonKind {
+    PrimaryBlue { with_plus: bool },
+    HeaderOutline { active: bool },
+    BannerAction,
+    CardOutline,
+    CardDangerOutline,
+    CardDangerSolid,
+}
+
+fn configure_theme(ctx: &eframe::egui::Context) {
+    use eframe::egui;
+    let mut visuals = egui::Visuals::dark();
+
+    visuals.panel_fill = THEME_BG;
+    visuals.window_fill = THEME_BG;
+    visuals.extreme_bg_color = egui::Color32::from_rgb(16, 18, 28);
+    visuals.faint_bg_color = THEME_CARD_BG;
+
+    visuals.widgets.noninteractive.bg_fill = THEME_CARD_BG;
+    visuals.widgets.noninteractive.weak_bg_fill = THEME_CARD_BG;
+    visuals.widgets.noninteractive.bg_stroke = egui::Stroke::new(1.0, THEME_CARD_BORDER);
+    visuals.widgets.noninteractive.fg_stroke = egui::Stroke::new(1.0, THEME_TEXT_PRIMARY);
+    visuals.widgets.noninteractive.corner_radius = egui::CornerRadius::same(7);
+
+    visuals.widgets.inactive.bg_fill = egui::Color32::from_rgb(24, 27, 40);
+    visuals.widgets.inactive.weak_bg_fill = egui::Color32::from_rgb(24, 27, 40);
+    visuals.widgets.inactive.bg_stroke =
+        egui::Stroke::new(1.0, egui::Color32::from_rgb(58, 64, 86));
+    visuals.widgets.inactive.fg_stroke = egui::Stroke::new(1.0, THEME_TEXT_PRIMARY);
+    visuals.widgets.inactive.corner_radius = egui::CornerRadius::same(6);
+
+    visuals.widgets.hovered.bg_fill = egui::Color32::from_rgb(32, 37, 54);
+    visuals.widgets.hovered.weak_bg_fill = egui::Color32::from_rgb(32, 37, 54);
+    visuals.widgets.hovered.bg_stroke =
+        egui::Stroke::new(1.0, egui::Color32::from_rgb(86, 98, 128));
+    visuals.widgets.hovered.fg_stroke = egui::Stroke::new(1.0, egui::Color32::WHITE);
+    visuals.widgets.hovered.corner_radius = egui::CornerRadius::same(6);
+    visuals.widgets.hovered.expansion = 0.0;
+
+    visuals.widgets.active.bg_fill = egui::Color32::from_rgb(26, 30, 44);
+    visuals.widgets.active.weak_bg_fill = egui::Color32::from_rgb(26, 30, 44);
+    visuals.widgets.active.bg_stroke =
+        egui::Stroke::new(1.0, egui::Color32::from_rgb(71, 119, 230));
+    visuals.widgets.active.fg_stroke = egui::Stroke::new(1.0, egui::Color32::WHITE);
+    visuals.widgets.active.corner_radius = egui::CornerRadius::same(6);
+    visuals.widgets.active.expansion = 0.0;
+
+    visuals.selection.bg_fill = egui::Color32::from_rgba_unmultiplied(71, 119, 230, 96);
+    visuals.selection.stroke = egui::Stroke::new(1.0, egui::Color32::from_rgb(95, 140, 240));
+
+    ctx.all_styles_mut(|style| {
+        style.visuals = visuals.clone();
+        style.spacing.item_spacing = egui::vec2(8.0, 8.0);
+        style.spacing.button_padding = egui::vec2(10.0, 5.0);
+        style.spacing.scroll.floating = true;
+    });
+}
+
+fn styled_button(
+    ui: &mut eframe::egui::Ui,
+    label: &str,
+    kind: ButtonKind,
+    min_size: eframe::egui::Vec2,
+    enabled: bool,
+) -> eframe::egui::Response {
+    use eframe::egui::{self, Color32};
+
+    let font_id = egui::FontId::proportional(12.6);
+    let galley =
+        ui.painter()
+            .layout_no_wrap(label.to_string(), font_id, Color32::WHITE);
+    let icon_extra = match kind {
+        ButtonKind::PrimaryBlue { with_plus: true } => 14.0,
+        _ => 0.0,
+    };
+    let desired = egui::vec2(
+        (galley.size().x + icon_extra + 22.0).max(min_size.x),
+        min_size.y,
+    );
+    let sense = if enabled {
+        egui::Sense::click()
+    } else {
+        egui::Sense::hover()
+    };
+    let (rect, response) = ui.allocate_exact_size(desired, sense);
+    if enabled && response.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+
+    if ui.is_rect_visible(rect) {
+        let hovered = enabled && (response.hovered() || response.has_focus());
+        let pressed = enabled && response.is_pointer_button_down_on();
+
+        let (fill, border, text_color, radius) = match kind {
+            ButtonKind::PrimaryBlue { .. } => {
+                if !enabled {
+                    (
+                        Color32::from_rgb(49, 77, 148),
+                        Color32::from_rgb(65, 98, 178),
+                        Color32::from_rgb(176, 194, 236),
+                        7,
+                    )
+                } else if pressed {
+                    (
+                        Color32::from_rgb(56, 98, 208),
+                        Color32::from_rgb(78, 122, 232),
+                        Color32::WHITE,
+                        7,
+                    )
+                } else if hovered {
+                    (
+                        Color32::from_rgb(86, 132, 242),
+                        Color32::from_rgb(115, 158, 250),
+                        Color32::WHITE,
+                        7,
+                    )
+                } else {
+                    (
+                        Color32::from_rgb(71, 119, 230),
+                        Color32::from_rgb(95, 140, 242),
+                        Color32::WHITE,
+                        7,
+                    )
+                }
+            }
+            ButtonKind::HeaderOutline { active } => {
+                if active {
+                    if hovered {
+                        (
+                            Color32::from_rgb(48, 70, 118),
+                            Color32::from_rgb(104, 148, 246),
+                            Color32::WHITE,
+                            7,
+                        )
+                    } else {
+                        (
+                            Color32::from_rgb(40, 58, 98),
+                            Color32::from_rgb(88, 132, 236),
+                            Color32::WHITE,
+                            7,
+                        )
+                    }
+                } else if pressed {
+                    (
+                        Color32::from_rgb(26, 33, 46),
+                        Color32::from_rgb(72, 88, 110),
+                        THEME_TEXT_PRIMARY,
+                        7,
+                    )
+                } else if hovered {
+                    (
+                        Color32::from_rgb(42, 53, 72),
+                        Color32::from_rgb(96, 116, 144),
+                        Color32::WHITE,
+                        7,
+                    )
+                } else {
+                    (
+                        Color32::from_rgb(33, 42, 58),
+                        Color32::from_rgb(76, 93, 115),
+                        Color32::from_rgb(220, 226, 238),
+                        7,
+                    )
+                }
+            }
+            ButtonKind::BannerAction => {
+                if pressed {
+                    (
+                        Color32::from_rgb(112, 63, 50),
+                        Color32::from_rgb(138, 82, 68),
+                        Color32::from_rgb(245, 232, 228),
+                        6,
+                    )
+                } else if hovered {
+                    (
+                        Color32::from_rgb(148, 86, 70),
+                        Color32::from_rgb(174, 108, 90),
+                        Color32::WHITE,
+                        6,
+                    )
+                } else {
+                    (
+                        Color32::from_rgb(129, 76, 62),
+                        Color32::from_rgb(154, 94, 78),
+                        Color32::from_rgb(242, 229, 226),
+                        6,
+                    )
+                }
+            }
+            ButtonKind::CardOutline => {
+                if !enabled {
+                    (
+                        Color32::from_rgb(29, 31, 43),
+                        Color32::from_rgb(47, 51, 68),
+                        Color32::from_rgb(110, 116, 136),
+                        6,
+                    )
+                } else if pressed {
+                    (
+                        Color32::from_rgb(28, 31, 44),
+                        Color32::from_rgb(70, 78, 104),
+                        THEME_TEXT_PRIMARY,
+                        6,
+                    )
+                } else if hovered {
+                    (
+                        Color32::from_rgb(43, 47, 66),
+                        Color32::from_rgb(84, 92, 120),
+                        Color32::WHITE,
+                        6,
+                    )
+                } else {
+                    (
+                        Color32::from_rgb(34, 37, 52),
+                        Color32::from_rgb(58, 63, 84),
+                        Color32::from_rgb(214, 220, 234),
+                        6,
+                    )
+                }
+            }
+            ButtonKind::CardDangerOutline => {
+                if !enabled {
+                    (
+                        Color32::from_rgb(33, 29, 38),
+                        Color32::from_rgb(56, 44, 52),
+                        Color32::from_rgb(122, 94, 100),
+                        6,
+                    )
+                } else if hovered {
+                    (
+                        Color32::from_rgb(58, 38, 48),
+                        Color32::from_rgb(128, 76, 88),
+                        Color32::from_rgb(246, 160, 160),
+                        6,
+                    )
+                } else {
+                    (
+                        Color32::from_rgb(43, 31, 40),
+                        Color32::from_rgb(92, 58, 68),
+                        Color32::from_rgb(232, 138, 138),
+                        6,
+                    )
+                }
+            }
+            ButtonKind::CardDangerSolid => {
+                if hovered {
+                    (
+                        Color32::from_rgb(176, 72, 72),
+                        Color32::from_rgb(202, 94, 94),
+                        Color32::WHITE,
+                        6,
+                    )
+                } else {
+                    (
+                        Color32::from_rgb(154, 62, 62),
+                        Color32::from_rgb(182, 82, 82),
+                        Color32::WHITE,
+                        6,
+                    )
+                }
+            }
+        };
+
+        let cr = egui::CornerRadius::same(radius);
+        let painter = ui.painter();
+        painter.rect_filled(rect, cr, fill);
+        painter.rect_stroke(
+            rect,
+            cr,
+            egui::Stroke::new(1.0, border),
+            egui::StrokeKind::Inside,
+        );
+
+        let colored_galley = painter.layout_no_wrap(
+            label.to_string(),
+            egui::FontId::proportional(12.6),
+            text_color,
+        );
+        if matches!(kind, ButtonKind::PrimaryBlue { with_plus: true }) {
+            let total_w = 9.0 + 6.0 + colored_galley.size().x;
+            let start_x = rect.center().x - total_w * 0.5;
+            let cy = rect.center().y;
+            let pcx = start_x + 4.5;
+            let stroke = egui::Stroke::new(1.5, text_color);
+            painter.line_segment([egui::pos2(pcx - 4.0, cy), egui::pos2(pcx + 4.0, cy)], stroke);
+            painter.line_segment([egui::pos2(pcx, cy - 4.0), egui::pos2(pcx, cy + 4.0)], stroke);
+            let text_pos = egui::pos2(
+                start_x + 15.0,
+                cy - colored_galley.size().y * 0.5,
+            );
+            painter.galley(text_pos, colored_galley, text_color);
+        } else {
+            let text_pos = egui::pos2(
+                rect.center().x - colored_galley.size().x * 0.5,
+                rect.center().y - colored_galley.size().y * 0.5,
+            );
+            painter.galley(text_pos, colored_galley, text_color);
+        }
+    }
+
+    response
+}
+
+fn paint_warning_icon(ui: &mut eframe::egui::Ui, size: f32) {
+    use eframe::egui;
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(size, size), egui::Sense::hover());
+    if !ui.is_rect_visible(rect) {
+        return;
+    }
+    let painter = ui.painter();
+    let amber = egui::Color32::from_rgb(230, 162, 58);
+    let cutout = THEME_BANNER_BG;
+    let pad = 1.6;
+    let top = egui::pos2(rect.center().x, rect.top() + pad);
+    let br = egui::pos2(rect.right() - pad, rect.bottom() - pad);
+    let bl = egui::pos2(rect.left() + pad, rect.bottom() - pad);
+    painter.add(egui::Shape::convex_polygon(
+        vec![top, br, bl],
+        amber,
+        egui::Stroke::new(2.0, amber),
+    ));
+    let cx = rect.center().x;
+    painter.line_segment(
+        [
+            egui::pos2(cx, rect.top() + size * 0.36),
+            egui::pos2(cx, rect.top() + size * 0.63),
+        ],
+        egui::Stroke::new(1.6, cutout),
+    );
+    painter.circle_filled(egui::pos2(cx, rect.top() + size * 0.78), 0.95, cutout);
+}
+
+fn paint_status_dot(ui: &mut eframe::egui::Ui, color: eframe::egui::Color32) {
+    use eframe::egui;
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(7.0, 12.0), egui::Sense::hover());
+    if ui.is_rect_visible(rect) {
+        ui.painter().circle_filled(rect.center(), 3.0, color);
+    }
+}
+
+struct AvatarPalette {
+    bg: eframe::egui::Color32,
+    head: eframe::egui::Color32,
+    shoulders: eframe::egui::Color32,
+}
+
+fn avatar_palette_for(profile_name: &str, index: usize) -> AvatarPalette {
+    use eframe::egui::Color32;
+    const PALETTES: [AvatarPalette; 6] = [
+        // Lavender / Violet (Antigravity)
+        AvatarPalette {
+            bg: Color32::from_rgb(190, 152, 250),
+            head: Color32::from_rgb(112, 66, 198),
+            shoulders: Color32::from_rgb(92, 50, 174),
+        },
+        // Mint / Teal (Antigravity2)
+        AvatarPalette {
+            bg: Color32::from_rgb(142, 214, 210),
+            head: Color32::from_rgb(56, 148, 145),
+            shoulders: Color32::from_rgb(40, 124, 122),
+        },
+        // Sky / Cobalt
+        AvatarPalette {
+            bg: Color32::from_rgb(146, 184, 248),
+            head: Color32::from_rgb(58, 108, 206),
+            shoulders: Color32::from_rgb(42, 86, 178),
+        },
+        // Soft Rose
+        AvatarPalette {
+            bg: Color32::from_rgb(242, 162, 184),
+            head: Color32::from_rgb(192, 74, 108),
+            shoulders: Color32::from_rgb(162, 56, 88),
+        },
+        // Warm Gold
+        AvatarPalette {
+            bg: Color32::from_rgb(240, 196, 136),
+            head: Color32::from_rgb(188, 120, 42),
+            shoulders: Color32::from_rgb(158, 96, 26),
+        },
+        // Sage / Emerald
+        AvatarPalette {
+            bg: Color32::from_rgb(154, 222, 174),
+            head: Color32::from_rgb(54, 150, 88),
+            shoulders: Color32::from_rgb(38, 124, 68),
+        },
+    ];
+    let slot = if profile_name == "Antigravity" {
+        0
+    } else if let Some(n) = profile_name
+        .strip_prefix("Antigravity")
+        .and_then(|s| s.parse::<usize>().ok())
+        .filter(|&n| n >= 2)
+    {
+        (n - 1) % PALETTES.len()
+    } else {
+        index % PALETTES.len()
+    };
+    AvatarPalette {
+        bg: PALETTES[slot].bg,
+        head: PALETTES[slot].head,
+        shoulders: PALETTES[slot].shoulders,
+    }
+}
+
+fn paint_profile_avatar(ui: &mut eframe::egui::Ui, profile_name: &str, index: usize) {
+    use eframe::egui;
+    let size = 38.0;
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(size, size), egui::Sense::hover());
+    if !ui.is_rect_visible(rect) {
+        return;
+    }
+    let palette = avatar_palette_for(profile_name, index);
+    let painter = ui.painter();
+    let center = rect.center();
+    let r = size * 0.5;
+
+    // 1. Outer pastel circle
+    painter.circle_filled(center, r, palette.bg);
+
+    // 2. Convex shoulder dome clipped cleanly along the bottom arc of the circle
+    let start_angle = 36.0_f32.to_radians();
+    let end_angle = std::f32::consts::PI - start_angle;
+    let mut pts = Vec::with_capacity(28);
+    let arc_steps = 14;
+    for s in 0..=arc_steps {
+        let t = s as f32 / arc_steps as f32;
+        let a = start_angle + t * (end_angle - start_angle);
+        pts.push(egui::pos2(
+            center.x + r * a.cos(),
+            center.y + r * a.sin(),
+        ));
+    }
+    // Smooth upper shoulder arch from left edge back to right edge (clockwise convex)
+    let chord_half_w = r * start_angle.cos();
+    let base_y = center.y + r * start_angle.sin();
+    let peak_lift = r * 0.36;
+    let top_steps = 12;
+    for s in 1..top_steps {
+        let t = s as f32 / top_steps as f32;
+        let phi = std::f32::consts::PI * (1.0 - t);
+        pts.push(egui::pos2(
+            center.x + chord_half_w * phi.cos(),
+            base_y - peak_lift * phi.sin(),
+        ));
+    }
+    painter.add(egui::Shape::convex_polygon(
+        pts,
+        palette.shoulders,
+        egui::Stroke::NONE,
+    ));
+
+    // 3. Head silhouette
+    painter.circle_filled(
+        egui::pos2(center.x, center.y - r * 0.16),
+        r * 0.31,
+        palette.head,
+    );
+}
+
+fn build_app_icon() -> eframe::egui::IconData {
+    let width: u32 = 32;
+    let height: u32 = 32;
+    let mut rgba = vec![0u8; (width * height * 4) as usize];
+    let half = 15.5_f32;
+    let box_half = 14.0_f32;
+    let corner_r = 6.5_f32;
+
+    for y in 0..height {
+        for x in 0..width {
+            let px = x as f32 + 0.5;
+            let py = y as f32 + 0.5;
+            let dx = (px - (half + 0.5)).abs() - (box_half - corner_r);
+            let dy = (py - (half + 0.5)).abs() - (box_half - corner_r);
+            let dist_sq = dx.max(0.0).powi(2) + dy.max(0.0).powi(2);
+            let sdf_box = dist_sq.sqrt() + dx.min(0.0).max(dy.min(0.0)) - corner_r;
+            let box_alpha = (0.5 - sdf_box).clamp(0.0, 1.0);
+            if box_alpha <= 0.0 {
+                continue;
+            }
+
+            // Diagonal blue-to-violet gradient matching mockup titlebar badge
+            let grad = ((px + py) / 64.0).clamp(0.0, 1.0);
+            let mut r = 68.0 + grad * 68.0;
+            let mut g = 132.0 - grad * 52.0;
+            let mut b = 248.0 - grad * 12.0;
+
+            // Stylized white "A" delta glyph
+            let nx = (px - 16.0) / 14.0;
+            let ny = (py - 16.0) / 14.0;
+            let outer_tri = (ny + 0.62 >= 0.0)
+                && (ny <= 0.60)
+                && (nx.abs() <= (ny + 0.66) * 0.52);
+            let inner_cut = (ny >= 0.18) && (nx.abs() <= (ny - 0.08) * 0.48);
+            let crossbar_hole =
+                (ny >= -0.22) && (ny <= 0.02) && (nx.abs() <= (ny + 0.36) * 0.30);
+            if outer_tri && !inner_cut && !crossbar_hole {
+                r = 246.0;
+                g = 249.0;
+                b = 255.0;
+            }
+
+            let idx = ((y * width + x) * 4) as usize;
+            rgba[idx] = r as u8;
+            rgba[idx + 1] = g as u8;
+            rgba[idx + 2] = b as u8;
+            rgba[idx + 3] = (box_alpha * 255.0) as u8;
+        }
+    }
+
+    eframe::egui::IconData {
+        rgba,
+        width,
+        height,
+    }
+}
+
+fn card_login_summary(account: &str, login: Option<&str>) -> (String, bool) {
+    match login {
+        None => (format!("{account} · login: not saved"), false),
+        Some(email) if email.eq_ignore_ascii_case(account) => {
+            (format!("{account} · login: saved"), true)
+        }
+        Some(email) => (format!("{account} · login: {email}"), true),
+    }
+}
+
+fn format_footer_status(profile_count: usize, status: &str) -> String {
+    let count_label = format!("{profile_count} profile(s).");
+    if profile_count == 0
+        || status == count_label
+        || status.contains("profile(s).")
+        || status.starts_with("No profiles")
+    {
+        status.to_string()
+    } else {
+        format!("{count_label}  ·  {status}")
+    }
+}
+
 fn run_gui() {
     let options = eframe::NativeOptions {
         viewport: eframe::egui::ViewportBuilder::default()
+            .with_title(WINDOW_TITLE)
             .with_inner_size([520.0, 440.0])
-            .with_min_inner_size([420.0, 280.0]),
+            .with_min_inner_size([420.0, 280.0])
+            .with_icon(std::sync::Arc::new(build_app_icon())),
         ..Default::default()
     };
     if let Err(e) = eframe::run_native(
-        "agy-switch",
+        WINDOW_TITLE,
         options,
-        Box::new(|_cc| Ok(Box::new(App::new()))),
+        Box::new(|cc| {
+            configure_theme(&cc.egui_ctx);
+            Ok(Box::new(App::new()))
+        }),
     ) {
         eprintln!("gui error: {e}");
         std::process::exit(1);
@@ -761,6 +1584,7 @@ fn format_relative_time(when: SystemTime, now: SystemTime) -> String {
     }
 }
 
+#[cfg(test)]
 fn format_profile_detail(account: &str, login: Option<&str>) -> String {
     match login {
         None => format!("{account}  ·  login: not saved"),
@@ -1136,10 +1960,14 @@ fn acquire_single_instance() -> Option<InstanceGuard> {
 }
 
 fn focus_existing_window() {
-    let title = to_wide("agy-switch");
-    // SAFETY: NUL-terminated UTF-16 window title; standard Win32 window activation calls.
+    let primary = to_wide(WINDOW_TITLE);
+    let legacy = to_wide("agy-switch");
+    // SAFETY: NUL-terminated UTF-16 window titles; standard Win32 window activation calls.
     unsafe {
-        let hwnd = FindWindowW(std::ptr::null(), title.as_ptr());
+        let mut hwnd = FindWindowW(std::ptr::null(), primary.as_ptr());
+        if hwnd == 0 {
+            hwnd = FindWindowW(std::ptr::null(), legacy.as_ptr());
+        }
         if hwnd != 0 {
             ShowWindow(hwnd, SW_RESTORE);
             SetForegroundWindow(hwnd);
@@ -2001,5 +2829,44 @@ mod tests {
             format_relative_time(now - Duration::from_secs(4 * 86400), now),
             "4d ago"
         );
+    }
+
+    #[test]
+    fn formats_card_login_and_footer_status() {
+        assert_eq!(
+            card_login_summary("veynisimmortal@gmail.com", Some("veynisimmortal@gmail.com")),
+            ("veynisimmortal@gmail.com · login: saved".to_string(), true)
+        );
+        assert_eq!(
+            card_login_summary("a@example.com", Some("B@EXAMPLE.COM")),
+            ("a@example.com · login: B@EXAMPLE.COM".to_string(), true)
+        );
+        assert_eq!(
+            card_login_summary("(not signed in)", None),
+            ("(not signed in) · login: not saved".to_string(), false)
+        );
+
+        assert_eq!(format_footer_status(2, "2 profile(s)."), "2 profile(s).");
+        assert_eq!(
+            format_footer_status(2, "Launched Antigravity2 with its saved login."),
+            "2 profile(s).  ·  Launched Antigravity2 with its saved login."
+        );
+        assert_eq!(
+            format_footer_status(0, "No profiles yet. Click 'New profile' to create one."),
+            "No profiles yet. Click 'New profile' to create one."
+        );
+    }
+
+    #[test]
+    fn builds_valid_app_icon_and_distinct_avatars() {
+        let icon = build_app_icon();
+        assert_eq!(icon.width, 32);
+        assert_eq!(icon.height, 32);
+        assert_eq!(icon.rgba.len(), 32 * 32 * 4);
+        assert!(icon.rgba.chunks_exact(4).any(|px| px[3] > 0));
+
+        let p1 = avatar_palette_for("Antigravity", 0);
+        let p2 = avatar_palette_for("Antigravity2", 1);
+        assert_ne!(p1.bg, p2.bg);
     }
 }
