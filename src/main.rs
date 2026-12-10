@@ -182,13 +182,19 @@ impl App {
             .into_iter()
             .map(|(_, win)| win)
             .collect();
+        let desktop_note = windows
+            .first()
+            .and_then(|w| w.desktop_id)
+            .and_then(|id| virtual_desktop_number(&id))
+            .map(|n| format!(" (Desktop {n})"))
+            .unwrap_or_default();
         self.pending_restore = None;
         self.pending_switch = Some((name, windows));
         let n = close_all_antigravity();
         self.status = if n == 0 {
-            format!("Waiting for Antigravity to exit before opening {display}…")
+            format!("Waiting for Antigravity to exit before opening {display}{desktop_note}…")
         } else {
-            format!("Switching to {display} — closing {n} window(s)…")
+            format!("Switching to {display}{desktop_note} — closing {n} window(s)…")
         };
     }
 
@@ -809,6 +815,7 @@ const SWP_NOZORDER: u32 = 0x0004;
 const SWP_NOACTIVATE: u32 = 0x0010;
 const MONITOR_DEFAULTTONEAREST: u32 = 2;
 const INPUT_KEYBOARD: u32 = 1;
+const KEYEVENTF_EXTENDEDKEY: u32 = 0x0001;
 const KEYEVENTF_KEYUP: u32 = 0x0002;
 const VK_SHIFT: u16 = 0x10;
 const VK_CONTROL: u16 = 0x11;
@@ -1022,6 +1029,12 @@ fn desktop_index(ids_bytes: &[u8], guid: &[u8; 16]) -> Option<usize> {
         .position(|chunk| chunk == guid)
 }
 
+fn virtual_desktop_number(guid: &[u8; 16]) -> Option<usize> {
+    const VD_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer\VirtualDesktops";
+    let ids = read_reg_binary(VD_KEY, "VirtualDesktopIDs")?;
+    desktop_index(&ids, guid).map(|i| i + 1)
+}
+
 fn switch_to_virtual_desktop(target_guid: &[u8; 16]) {
     const VD_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer\VirtualDesktops";
     let Some(ids) = read_reg_binary(VD_KEY, "VirtualDesktopIDs") else {
@@ -1042,16 +1055,21 @@ fn switch_to_virtual_desktop(target_guid: &[u8; 16]) {
     if cur_idx == dst_idx {
         return;
     }
-    let arrow = if dst_idx > cur_idx { VK_RIGHT } else { VK_LEFT };
+    let (arrow_vk, arrow_scan) = if dst_idx > cur_idx {
+        (VK_RIGHT, 0x4D)
+    } else {
+        (VK_LEFT, 0x4B)
+    };
     let steps = cur_idx.abs_diff(dst_idx);
     for _ in 0..steps {
+        // Explorer requires KEYEVENTF_EXTENDEDKEY + scan codes for Win+Ctrl+Left/Right.
         let inputs = [
-            key_input(VK_LWIN, false),
-            key_input(VK_CONTROL, false),
-            key_input(arrow, false),
-            key_input(arrow, true),
-            key_input(VK_CONTROL, true),
-            key_input(VK_LWIN, true),
+            key_input_ext(VK_LWIN, 0x5B, true, false),
+            key_input_ext(VK_CONTROL, 0x1D, false, false),
+            key_input_ext(arrow_vk, arrow_scan, true, false),
+            key_input_ext(arrow_vk, arrow_scan, true, true),
+            key_input_ext(VK_CONTROL, 0x1D, false, true),
+            key_input_ext(VK_LWIN, 0x5B, true, true),
         ];
         // SAFETY: correctly sized INPUT array.
         unsafe {
@@ -1061,9 +1079,9 @@ fn switch_to_virtual_desktop(target_guid: &[u8; 16]) {
                 std::mem::size_of::<Input>() as i32,
             );
         }
-        std::thread::sleep(Duration::from_millis(180));
+        std::thread::sleep(Duration::from_millis(220));
     }
-    std::thread::sleep(Duration::from_millis(200));
+    std::thread::sleep(Duration::from_millis(250));
 }
 
 #[allow(non_snake_case)]
@@ -1313,19 +1331,30 @@ fn is_antigravity_image(path: &str) -> bool {
         .is_some_and(|name| name.eq_ignore_ascii_case("Antigravity.exe"))
 }
 
-fn key_input(vk: u16, key_up: bool) -> Input {
+fn key_input_ext(vk: u16, scan: u16, extended: bool, key_up: bool) -> Input {
+    let mut flags = 0;
+    if extended {
+        flags |= KEYEVENTF_EXTENDEDKEY;
+    }
+    if key_up {
+        flags |= KEYEVENTF_KEYUP;
+    }
     Input {
         type_: INPUT_KEYBOARD,
         u: InputUnion {
             ki: std::mem::ManuallyDrop::new(KeybdInput {
                 w_vk: vk,
-                w_scan: 0,
-                dw_flags: if key_up { KEYEVENTF_KEYUP } else { 0 },
+                w_scan: scan,
+                dw_flags: flags,
                 time: 0,
                 dw_extra_info: 0,
             }),
         },
     }
+}
+
+fn key_input(vk: u16, key_up: bool) -> Input {
+    key_input_ext(vk, 0, false, key_up)
 }
 
 // Antigravity opens additional windows via Ctrl+Shift+N on a focused Hub window.
