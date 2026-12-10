@@ -63,13 +63,23 @@ struct App {
     running: bool,
     saw_running: bool,
     active: Option<String>,
-    pending_switch: Option<String>,
+    pending_switch: Option<(String, Vec<WindowPlacement>)>,
+    pending_restore: Option<PendingRestore>,
     managing: bool,
     confirm_delete: Option<String>,
     edit_name: Option<String>,
     edit_text: String,
     focus_edit: bool,
     last_check: Instant,
+}
+
+struct PendingRestore {
+    dir: PathBuf,
+    placements: Vec<WindowPlacement>,
+    placed_hwnds: Vec<isize>,
+    spawned: usize,
+    deadline: Instant,
+    last_step: Instant,
 }
 
 impl App {
@@ -111,6 +121,7 @@ impl App {
             saw_running,
             active,
             pending_switch: None,
+            pending_restore: None,
             managing: false,
             confirm_delete: None,
             edit_name: None,
@@ -162,13 +173,50 @@ impl App {
     fn switch_to(&mut self, i: usize) {
         let name = self.profiles[i].name.clone();
         let display = self.profiles[i].display().to_string();
-        self.pending_switch = Some(name);
+        let placements: Vec<WindowPlacement> = list_antigravity_windows()
+            .into_iter()
+            .map(|(_, wp)| wp)
+            .collect();
+        self.pending_restore = None;
+        self.pending_switch = Some((name, placements));
         let n = close_all_antigravity();
         self.status = if n == 0 {
             format!("Waiting for Antigravity to exit before opening {display}…")
         } else {
             format!("Switching to {display} — closing {n} window(s)…")
         };
+    }
+
+    fn step_restore(&mut self) {
+        let Some(r) = self.pending_restore.as_mut() else {
+            return;
+        };
+        if Instant::now() >= r.deadline {
+            self.pending_restore = None;
+            return;
+        }
+        if r.last_step.elapsed() < Duration::from_millis(250) {
+            return;
+        }
+        r.last_step = Instant::now();
+        for (hwnd, _) in list_antigravity_windows() {
+            if !r.placed_hwnds.contains(&hwnd) && r.placed_hwnds.len() < r.placements.len() {
+                let idx = r.placed_hwnds.len();
+                apply_window_placement(hwnd, &r.placements[idx]);
+                r.placed_hwnds.push(hwnd);
+            }
+        }
+        if r.placed_hwnds.len() >= r.placements.len() {
+            self.pending_restore = None;
+            return;
+        }
+        if r.placed_hwnds.len() == r.spawned && r.spawned < r.placements.len() {
+            if launch_new_window(&r.dir).is_ok() {
+                r.spawned += 1;
+            } else {
+                self.pending_restore = None;
+            }
+        }
     }
 
     fn new_profile(&mut self) {
@@ -265,9 +313,26 @@ impl eframe::App for App {
                     .map(|name| (name.clone(), snapshot_live_credential(&name)));
                 clear_active();
                 self.reload();
-                if let Some(target) = self.pending_switch.take() {
+                if let Some((target, placements)) = self.pending_switch.take() {
                     if let Some(idx) = self.profiles.iter().position(|p| p.name == target) {
+                        let target_dir = self.profiles[idx].dir.clone();
+                        if let Some(first) = placements.first() {
+                            let _ = fs::write(
+                                target_dir.join("window_state.json"),
+                                window_state_json(first),
+                            );
+                        }
                         self.open(idx);
+                        if self.running && !placements.is_empty() {
+                            self.pending_restore = Some(PendingRestore {
+                                dir: target_dir,
+                                placements,
+                                placed_hwnds: Vec::new(),
+                                spawned: 1,
+                                deadline: Instant::now() + Duration::from_secs(15),
+                                last_step: Instant::now(),
+                            });
+                        }
                     } else {
                         self.status = format!("Could not find profile {target} to switch to.");
                     }
@@ -279,7 +344,12 @@ impl eframe::App for App {
             }
             self.last_check = Instant::now();
         }
-        ui.ctx().request_repaint_after(Duration::from_secs(1));
+        if self.pending_restore.is_some() {
+            self.step_restore();
+            ui.ctx().request_repaint_after(Duration::from_millis(250));
+        } else {
+            ui.ctx().request_repaint_after(Duration::from_secs(1));
+        }
         let can_launch = !self.running;
 
         egui::CentralPanel::default().show(ui, |ui| {
@@ -708,11 +778,41 @@ fn require_exe() -> io::Result<PathBuf> {
 // ---------- Win32 process detection, single-instance guard & window closing ----------
 
 const WM_CLOSE: u32 = 0x0010;
+const SW_SHOWNORMAL: u32 = 1;
+const SW_SHOWMINIMIZED: u32 = 2;
+const SW_SHOWMAXIMIZED: u32 = 3;
 const SW_RESTORE: i32 = 9;
 const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;
 const TH32CS_SNAPPROCESS: u32 = 0x0000_0002;
 const INVALID_HANDLE_VALUE: isize = -1;
 const ERROR_ALREADY_EXISTS: u32 = 183;
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct Point {
+    x: i32,
+    y: i32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct Rect {
+    left: i32,
+    top: i32,
+    right: i32,
+    bottom: i32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct WindowPlacement {
+    length: u32,
+    flags: u32,
+    show_cmd: u32,
+    pt_min_position: Point,
+    pt_max_position: Point,
+    rc_normal_position: Rect,
+}
 
 #[repr(C)]
 struct ProcessEntry32W {
@@ -739,6 +839,8 @@ extern "system" {
     fn FindWindowW(class_name: *const u16, window_name: *const u16) -> isize;
     fn ShowWindow(hwnd: isize, cmd_show: i32) -> i32;
     fn SetForegroundWindow(hwnd: isize) -> i32;
+    fn GetWindowPlacement(hwnd: isize, lpwndpl: *mut WindowPlacement) -> i32;
+    fn SetWindowPlacement(hwnd: isize, lpwndpl: *const WindowPlacement) -> i32;
 }
 
 #[allow(non_snake_case)]
@@ -836,6 +938,62 @@ fn is_antigravity_exe_name(wide: &[u16]) -> bool {
     String::from_utf16_lossy(&wide[..len]).eq_ignore_ascii_case("Antigravity.exe")
 }
 
+fn list_antigravity_windows() -> Vec<(isize, WindowPlacement)> {
+    let mut out: Vec<(isize, WindowPlacement)> = Vec::new();
+    // SAFETY: EnumWindows invokes collect_window synchronously before returning;
+    // `out` lives for the entire call and is exclusively accessed inside the callback.
+    unsafe {
+        EnumWindows(
+            collect_window,
+            (&mut out as *mut Vec<(isize, WindowPlacement)>) as isize,
+        );
+    }
+    out
+}
+
+extern "system" fn collect_window(hwnd: isize, lparam: isize) -> i32 {
+    // SAFETY: `lparam` points to the Vec in `list_antigravity_windows` for this synchronous call.
+    unsafe {
+        if IsWindowVisible(hwnd) == 0 || GetWindowTextLengthW(hwnd) == 0 {
+            return 1;
+        }
+        let mut pid = 0u32;
+        GetWindowThreadProcessId(hwnd, &mut pid);
+        if pid != 0 && is_antigravity_process(pid) {
+            let mut wp: WindowPlacement = std::mem::zeroed();
+            wp.length = std::mem::size_of::<WindowPlacement>() as u32;
+            if GetWindowPlacement(hwnd, &mut wp) != 0 {
+                let out = &mut *(lparam as *mut Vec<(isize, WindowPlacement)>);
+                out.push((hwnd, wp));
+            }
+        }
+    }
+    1
+}
+
+fn apply_window_placement(hwnd: isize, wp: &WindowPlacement) {
+    let mut copy = *wp;
+    copy.length = std::mem::size_of::<WindowPlacement>() as u32;
+    if copy.show_cmd == SW_SHOWMINIMIZED {
+        copy.show_cmd = SW_SHOWNORMAL;
+    }
+    // SAFETY: valid top-level window handle and initialized WINDOWPLACEMENT struct.
+    unsafe {
+        SetWindowPlacement(hwnd, &copy);
+    }
+}
+
+fn window_state_json(wp: &WindowPlacement) -> String {
+    let r = wp.rc_normal_position;
+    let width = (r.right - r.left).max(400);
+    let height = (r.bottom - r.top).max(300);
+    let is_maximized = wp.show_cmd == SW_SHOWMAXIMIZED;
+    format!(
+        "{{\n  \"x\": {},\n  \"y\": {},\n  \"width\": {},\n  \"height\": {},\n  \"isMaximized\": {},\n  \"isFullScreen\": false\n}}\n",
+        r.left, r.top, width, height, is_maximized
+    )
+}
+
 static CLOSE_SENT: AtomicUsize = AtomicUsize::new(0);
 
 // Sends WM_CLOSE to each visible Antigravity top-level window: an orderly quit, not a kill.
@@ -888,6 +1046,15 @@ fn launch(p: &Profile) -> io::Result<()> {
     let exe = require_exe()?;
     Command::new(&exe)
         .arg(format!("--user-data-dir={}", p.dir.display()))
+        .spawn()?;
+    Ok(())
+}
+
+fn launch_new_window(dir: &Path) -> io::Result<()> {
+    let exe = require_exe()?;
+    Command::new(&exe)
+        .arg(format!("--user-data-dir={}", dir.display()))
+        .arg("--new-window")
         .spawn()?;
     Ok(())
 }
@@ -1284,6 +1451,30 @@ mod tests {
         assert!(!is_antigravity_exe_name(&to_wide("notepad.exe")));
         #[cfg(target_pointer_width = "64")]
         assert_eq!(std::mem::size_of::<ProcessEntry32W>(), 568);
+        assert_eq!(std::mem::size_of::<WindowPlacement>(), 44);
+    }
+
+    #[test]
+    fn formats_window_state_json() {
+        let wp = WindowPlacement {
+            length: 44,
+            flags: 0,
+            show_cmd: SW_SHOWMAXIMIZED,
+            pt_min_position: Point { x: 0, y: 0 },
+            pt_max_position: Point { x: 0, y: 0 },
+            rc_normal_position: Rect {
+                left: -1366,
+                top: 45,
+                right: 0,
+                bottom: 765,
+            },
+        };
+        let json = window_state_json(&wp);
+        assert!(json.contains("\"x\": -1366"));
+        assert!(json.contains("\"y\": 45"));
+        assert!(json.contains("\"width\": 1366"));
+        assert!(json.contains("\"height\": 720"));
+        assert!(json.contains("\"isMaximized\": true"));
     }
 
     #[test]
