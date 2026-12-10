@@ -413,16 +413,21 @@ impl eframe::App for App {
                 } else {
                     THEME_TEXT_MUTED
                 };
-                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                    ui.add(
-                        egui::Label::new(
-                            egui::RichText::new(footer_text)
-                                .size(12.2)
-                                .color(text_color),
-                        )
-                        .truncate(),
-                    );
-                });
+                let footer_w = ui.available_width();
+                ui.allocate_ui_with_layout(
+                    egui::vec2(footer_w, 18.0),
+                    egui::Layout::left_to_right(egui::Align::Center),
+                    |ui| {
+                        ui.add(
+                            egui::Label::new(
+                                egui::RichText::new(footer_text)
+                                    .size(12.2)
+                                    .color(text_color),
+                            )
+                            .truncate(),
+                        );
+                    },
+                );
             });
 
         egui::CentralPanel::default()
@@ -437,10 +442,12 @@ impl eframe::App for App {
                     }),
             )
             .show(ui, |ui| {
-                // 1. Header Bar
-                ui.scope(|ui| {
-                    ui.set_min_height(30.0);
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                // 1. Header Bar (bounded to 30px height at the top of the window)
+                let header_w = ui.available_width();
+                ui.allocate_ui_with_layout(
+                    egui::vec2(header_w, 30.0),
+                    egui::Layout::right_to_left(egui::Align::Center),
+                    |ui| {
                         ui.spacing_mut().item_spacing.x = 7.0;
                         if styled_button(
                             ui,
@@ -494,12 +501,12 @@ impl eframe::App for App {
                                 );
                             },
                         );
-                    });
-                });
+                    },
+                );
 
                 ui.add_space(14.0);
 
-                // 2. Running Warning Banner
+                // 2. Running Warning Banner (bounded to 26px inner height)
                 if self.running {
                     egui::Frame::new()
                         .fill(THEME_BANNER_BG)
@@ -507,8 +514,9 @@ impl eframe::App for App {
                         .corner_radius(egui::CornerRadius::same(8))
                         .inner_margin(egui::Margin::symmetric(12, 8))
                         .show(ui, |ui| {
-                            ui.set_min_height(26.0);
-                            ui.with_layout(
+                            let banner_w = ui.available_width();
+                            ui.allocate_ui_with_layout(
+                                egui::vec2(banner_w, 26.0),
                                 egui::Layout::right_to_left(egui::Align::Center),
                                 |ui| {
                                     if self.pending_switch.is_some() {
@@ -572,15 +580,22 @@ impl eframe::App for App {
                                 .corner_radius(egui::CornerRadius::same(10))
                                 .inner_margin(egui::Margin::symmetric(18, 24))
                                 .show(ui, |ui| {
-                                    ui.vertical_centered(|ui| {
-                                        ui.label(
-                                            egui::RichText::new(
-                                                "No profiles yet. Click 'New profile' to create one.",
-                                            )
-                                            .size(13.2)
-                                            .color(THEME_TEXT_MUTED),
-                                        );
-                                    });
+                                    let empty_w = ui.available_width();
+                                    ui.allocate_ui_with_layout(
+                                        egui::vec2(empty_w, 22.0),
+                                        egui::Layout::centered_and_justified(
+                                            egui::Direction::LeftToRight,
+                                        ),
+                                        |ui| {
+                                            ui.label(
+                                                egui::RichText::new(
+                                                    "No profiles yet. Click 'New profile' to create one.",
+                                                )
+                                                .size(13.2)
+                                                .color(THEME_TEXT_MUTED),
+                                            );
+                                        },
+                                    );
                                 });
                             return;
                         }
@@ -608,8 +623,10 @@ impl eframe::App for App {
                                 .corner_radius(egui::CornerRadius::same(10))
                                 .inner_margin(egui::Margin::symmetric(14, 12))
                                 .show(ui, |ui| {
-                                    ui.set_min_height(40.0);
-                                    ui.with_layout(
+                                    let card_w = ui.available_width();
+                                    let card_h = if editing { 44.0 } else { 40.0 };
+                                    ui.allocate_ui_with_layout(
+                                        egui::vec2(card_w, card_h),
                                         egui::Layout::right_to_left(egui::Align::Center),
                                         |ui| {
                                             ui.spacing_mut().item_spacing.x = 6.0;
@@ -715,6 +732,7 @@ impl eframe::App for App {
                                                     paint_profile_avatar(ui, &p.name, i);
 
                                                     ui.vertical(|ui| {
+                                                        ui.add_space(1.5);
                                                         ui.spacing_mut().item_spacing.y = 3.0;
                                                         ui.horizontal(|ui| {
                                                             ui.spacing_mut().item_spacing.x = 6.0;
