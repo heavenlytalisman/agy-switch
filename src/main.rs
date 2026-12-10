@@ -340,6 +340,9 @@ impl eframe::App for App {
                     if let Some(idx) = self.profiles.iter().position(|p| p.name == target) {
                         let target_dir = self.profiles[idx].dir.clone();
                         if let Some(first) = windows.first() {
+                            if let Some(desktop_id) = first.desktop_id {
+                                switch_to_virtual_desktop(&desktop_id);
+                            }
                             let _ = fs::write(
                                 target_dir.join("window_state.json"),
                                 window_state_json(first),
@@ -809,7 +812,14 @@ const INPUT_KEYBOARD: u32 = 1;
 const KEYEVENTF_KEYUP: u32 = 0x0002;
 const VK_SHIFT: u16 = 0x10;
 const VK_CONTROL: u16 = 0x11;
+const VK_LEFT: u16 = 0x25;
+const VK_RIGHT: u16 = 0x27;
 const VK_N: u16 = 0x4E;
+const VK_LWIN: u16 = 0x5B;
+const HKEY_CURRENT_USER: isize = 0x8000_0001u32 as i32 as isize;
+const RRF_RT_REG_BINARY: u32 = 0x0000_0008;
+const COINIT_APARTMENTTHREADED: u32 = 0x2;
+const CLSCTX_INPROC_SERVER: u32 = 0x1;
 const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;
 const TH32CS_SNAPPROCESS: u32 = 0x0000_0002;
 const INVALID_HANDLE_VALUE: isize = -1;
@@ -858,6 +868,7 @@ struct CapturedWindow {
     rect: Rect,
     maximized: bool,
     dpi: u32,
+    desktop_id: Option<[u8; 16]>,
 }
 
 #[repr(C)]
@@ -901,6 +912,158 @@ extern "system" {
     ) -> i32;
     fn GetDpiForWindow(hwnd: isize) -> u32;
     fn SendInput(c_inputs: u32, p_inputs: *const Input, cb_size: i32) -> u32;
+}
+
+#[allow(non_snake_case)]
+#[link(name = "ole32")]
+extern "system" {
+    fn CoInitializeEx(reserved: *mut core::ffi::c_void, coinit: u32) -> i32;
+    fn CoUninitialize();
+    fn CoCreateInstance(
+        rclsid: *const [u8; 16],
+        outer: *mut core::ffi::c_void,
+        clsctx: u32,
+        riid: *const [u8; 16],
+        out: *mut *mut core::ffi::c_void,
+    ) -> i32;
+}
+
+// Documented COM GUIDs for Microsoft's public IVirtualDesktopManager interface.
+// CLSID {AA509086-5CA9-4C25-8F95-589D3C07B48A}
+const CLSID_VIRTUAL_DESKTOP_MANAGER: [u8; 16] = [
+    0x86, 0x90, 0x50, 0xAA, 0xA9, 0x5C, 0x25, 0x4C, 0x8F, 0x95, 0x58, 0x9D, 0x3C, 0x07, 0xB4, 0x8A,
+];
+// IID {A5CD92FF-29BE-454C-8D04-D82879FB3F1B}
+const IID_IVIRTUAL_DESKTOP_MANAGER: [u8; 16] = [
+    0xFF, 0x92, 0xCD, 0xA5, 0xBE, 0x29, 0x4C, 0x45, 0x8D, 0x04, 0xD8, 0x28, 0x79, 0xFB, 0x3F, 0x1B,
+];
+
+#[repr(C)]
+struct VirtualDesktopManagerVtbl {
+    _query_interface: usize,
+    _add_ref: usize,
+    release: extern "system" fn(*mut core::ffi::c_void) -> u32,
+    _is_on_current: usize,
+    get_window_desktop_id: extern "system" fn(*mut core::ffi::c_void, isize, *mut [u8; 16]) -> i32,
+    _move_window_to_desktop: usize,
+}
+
+fn get_window_desktop_id(hwnd: isize) -> Option<[u8; 16]> {
+    // SAFETY: Standard documented COM lifecycle for IVirtualDesktopManager.
+    unsafe {
+        let hr_init = CoInitializeEx(std::ptr::null_mut(), COINIT_APARTMENTTHREADED);
+        let need_uninit = hr_init >= 0;
+        let mut mgr: *mut core::ffi::c_void = std::ptr::null_mut();
+        let hr = CoCreateInstance(
+            &CLSID_VIRTUAL_DESKTOP_MANAGER,
+            std::ptr::null_mut(),
+            CLSCTX_INPROC_SERVER,
+            &IID_IVIRTUAL_DESKTOP_MANAGER,
+            &mut mgr,
+        );
+        let mut result = None;
+        if hr >= 0 && !mgr.is_null() {
+            let vtbl = &*(*(mgr as *const *const VirtualDesktopManagerVtbl));
+            let mut guid = [0u8; 16];
+            if (vtbl.get_window_desktop_id)(mgr, hwnd, &mut guid) >= 0
+                && guid.iter().any(|&b| b != 0)
+            {
+                result = Some(guid);
+            }
+            (vtbl.release)(mgr);
+        }
+        if need_uninit {
+            CoUninitialize();
+        }
+        result
+    }
+}
+
+fn read_reg_binary(subkey: &str, value: &str) -> Option<Vec<u8>> {
+    let sub = to_wide(subkey);
+    let val = to_wide(value);
+    let mut size: u32 = 0;
+    // SAFETY: Standard Win32 RegGetValueW two-pass size query + buffer read.
+    unsafe {
+        if RegGetValueW(
+            HKEY_CURRENT_USER,
+            sub.as_ptr(),
+            val.as_ptr(),
+            RRF_RT_REG_BINARY,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            &mut size,
+        ) != 0
+            || size == 0
+        {
+            return None;
+        }
+        let mut buf = vec![0u8; size as usize];
+        if RegGetValueW(
+            HKEY_CURRENT_USER,
+            sub.as_ptr(),
+            val.as_ptr(),
+            RRF_RT_REG_BINARY,
+            std::ptr::null_mut(),
+            buf.as_mut_ptr() as *mut core::ffi::c_void,
+            &mut size,
+        ) != 0
+        {
+            return None;
+        }
+        buf.truncate(size as usize);
+        Some(buf)
+    }
+}
+
+fn desktop_index(ids_bytes: &[u8], guid: &[u8; 16]) -> Option<usize> {
+    ids_bytes
+        .chunks_exact(16)
+        .position(|chunk| chunk == guid)
+}
+
+fn switch_to_virtual_desktop(target_guid: &[u8; 16]) {
+    const VD_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer\VirtualDesktops";
+    let Some(ids) = read_reg_binary(VD_KEY, "VirtualDesktopIDs") else {
+        return;
+    };
+    let Some(cur_bytes) = read_reg_binary(VD_KEY, "CurrentVirtualDesktop") else {
+        return;
+    };
+    let Ok(cur_guid) = <[u8; 16]>::try_from(cur_bytes.as_slice()) else {
+        return;
+    };
+    let (Some(cur_idx), Some(dst_idx)) = (
+        desktop_index(&ids, &cur_guid),
+        desktop_index(&ids, target_guid),
+    ) else {
+        return;
+    };
+    if cur_idx == dst_idx {
+        return;
+    }
+    let arrow = if dst_idx > cur_idx { VK_RIGHT } else { VK_LEFT };
+    let steps = cur_idx.abs_diff(dst_idx);
+    for _ in 0..steps {
+        let inputs = [
+            key_input(VK_LWIN, false),
+            key_input(VK_CONTROL, false),
+            key_input(arrow, false),
+            key_input(arrow, true),
+            key_input(VK_CONTROL, true),
+            key_input(VK_LWIN, true),
+        ];
+        // SAFETY: correctly sized INPUT array.
+        unsafe {
+            SendInput(
+                inputs.len() as u32,
+                inputs.as_ptr(),
+                std::mem::size_of::<Input>() as i32,
+            );
+        }
+        std::thread::sleep(Duration::from_millis(180));
+    }
+    std::thread::sleep(Duration::from_millis(200));
 }
 
 #[allow(non_snake_case)]
@@ -1041,6 +1204,7 @@ extern "system" fn collect_window(hwnd: isize, lparam: isize) -> i32 {
                     }
                 }
                 let dpi = GetDpiForWindow(hwnd);
+                let desktop_id = get_window_desktop_id(hwnd);
                 let out = &mut *(lparam as *mut Vec<(isize, CapturedWindow)>);
                 out.push((
                     hwnd,
@@ -1048,6 +1212,7 @@ extern "system" fn collect_window(hwnd: isize, lparam: isize) -> i32 {
                         rect,
                         maximized,
                         dpi: if dpi == 0 { 96 } else { dpi },
+                        desktop_id,
                     },
                 ));
             }
@@ -1256,6 +1421,15 @@ extern "system" {
     fn CredWriteW(cred: *const CredentialW, flags: u32) -> i32;
     fn CredDeleteW(target: *const u16, type_: u32, flags: u32) -> i32;
     fn CredFree(ptr: *mut core::ffi::c_void);
+    fn RegGetValueW(
+        hkey: isize,
+        subkey: *const u16,
+        value: *const u16,
+        flags: u32,
+        reg_type: *mut u32,
+        data: *mut core::ffi::c_void,
+        data_len: *mut u32,
+    ) -> i32;
 }
 
 fn to_wide(s: &str) -> Vec<u16> {
@@ -1600,6 +1774,7 @@ mod tests {
             },
             maximized: true,
             dpi: 96,
+            desktop_id: None,
         };
         let json = window_state_json(&win);
         assert!(json.contains("\"x\": -1366"));
@@ -1608,6 +1783,15 @@ mod tests {
         assert!(json.contains("\"height\": 720"));
         assert!(json.contains("\"isMaximized\": true"));
         assert_eq!(scale_to_dip(1200, 120), 960);
+
+        let d0 = [1u8; 16];
+        let d1 = [2u8; 16];
+        let mut ids = Vec::new();
+        ids.extend_from_slice(&d0);
+        ids.extend_from_slice(&d1);
+        assert_eq!(desktop_index(&ids, &d0), Some(0));
+        assert_eq!(desktop_index(&ids, &d1), Some(1));
+        assert_eq!(desktop_index(&ids, &[3u8; 16]), None);
     }
 
     #[test]
