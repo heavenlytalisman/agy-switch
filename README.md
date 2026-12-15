@@ -1,15 +1,19 @@
 # agy-switch
 
 <p align="center">
+  <img src="assets/icon.png" width="96" alt="agy-switch" />
+</p>
+
+<p align="center">
   <strong>Windows profile launcher for Google Antigravity</strong><br />
   Built with Rust & <code>eframe</code> · Native GUI with per-profile login switching
 </p>
 
 <p align="center">
+  <a href="https://github.com/heavenlytalisman/agy-switch/releases/latest"><img alt="Download Latest" src="https://img.shields.io/github/v/release/heavenlytalisman/agy-switch?label=Download&color=171513" /></a>
   <a href="LICENSE"><img alt="License: MIT" src="https://img.shields.io/badge/License-MIT-171513.svg" /></a>
   <img alt="Platform" src="https://img.shields.io/badge/Platform-Windows%20x64-171513.svg" />
   <img alt="Rust" src="https://img.shields.io/badge/Rust-2021-171513.svg" />
-  <img alt="eframe" src="https://img.shields.io/badge/eframe-0.38-171513.svg" />
 </p>
 
 ---
@@ -20,7 +24,7 @@ agy-switch is a lightweight native Windows GUI for discovering, organizing, and 
 
 ## What agy-switch adds
 
-Antigravity stores its login in a single shared Windows Credential Manager entry (`gemini:antigravity`), so running multiple profiles without coordination causes accounts to overwrite each other. agy-switch solves this with:
+Antigravity stores its login in a single shared Windows Credential Manager entry (`gemini:antigravity-unified`), so running multiple profiles without coordination causes accounts to overwrite each other. agy-switch solves this with:
 
 - **Profile discovery**: lists `Antigravity` and `Antigravity<N>` profiles under `%APPDATA%` along with each profile's Google account and saved login status (ignoring unrelated directories like `Antigravity IDE`)
 - **Per-profile login switching**: restores a profile's saved credential snapshot before launch and saves the live credential back when Antigravity exits
@@ -37,9 +41,17 @@ agy-switch is an independent community project — not affiliated with or endors
 
 ## Install
 
-### Windows installer
+### One-line installer (PowerShell)
 
-Run `agy-switch-Setup.exe` (built via Inno Setup). It installs per-user to `%LOCALAPPDATA%\Programs\agy-switch` without requiring administrator privileges, with an optional desktop shortcut and clean uninstaller.
+```powershell
+irm https://raw.githubusercontent.com/heavenlytalisman/agy-switch/main/install.ps1 | iex
+```
+
+Downloads the latest `agy-switch-Setup.exe` from [GitHub Releases](https://github.com/heavenlytalisman/agy-switch/releases/latest) and installs per-user to `%LOCALAPPDATA%\Programs\agy-switch` without requiring administrator privileges.
+
+### Manual installer
+
+Download **[`agy-switch-Setup.exe`](https://github.com/heavenlytalisman/agy-switch/releases/latest)** and run it (optional desktop shortcut and clean uninstaller).
 
 ### Build from source
 
