@@ -680,24 +680,27 @@ fn discover_profiles() -> io::Result<Vec<Profile>> {
     Ok(profiles)
 }
 
-// Only the standalone app's own profiles: "Antigravity" or "Antigravity<N>".
+// Only the standalone app's own profiles: "Antigravity" or "Antigravity<N>" (case-insensitive on Windows).
 // Excludes separate apps like "Antigravity IDE", whose data dir is not valid here.
+fn strip_antigravity_prefix(name: &str) -> Option<&str> {
+    const PREFIX: &str = "Antigravity";
+    name.get(..PREFIX.len())
+        .filter(|p| p.eq_ignore_ascii_case(PREFIX))
+        .map(|_| &name[PREFIX.len()..])
+}
+
 fn is_launchable(name: &str) -> bool {
-    name.strip_prefix("Antigravity")
+    strip_antigravity_prefix(name)
         .map(|rest| rest.is_empty() || rest.chars().all(|c| c.is_ascii_digit()))
         .unwrap_or(false)
 }
 
 // "Antigravity" first, then "Antigravity<N>" in numeric order.
 fn profile_order(name: &str) -> (u8, u32) {
-    if name == "Antigravity" {
-        (0, 0)
-    } else {
-        let n = name
-            .trim_start_matches("Antigravity")
-            .parse::<u32>()
-            .unwrap_or(u32::MAX);
-        (1, n)
+    match strip_antigravity_prefix(name) {
+        Some("") => (0, 0),
+        Some(rest) => (1, rest.parse::<u32>().unwrap_or(u32::MAX)),
+        None => (1, u32::MAX),
     }
 }
 
@@ -1391,8 +1394,7 @@ fn next_profile_name(profiles: &[Profile]) -> String {
     let max = profiles
         .iter()
         .filter_map(|p| {
-            p.name
-                .strip_prefix("Antigravity")
+            strip_antigravity_prefix(&p.name)
                 .filter(|r| !r.is_empty())
                 .and_then(|r| r.parse::<u32>().ok())
         })
@@ -1417,7 +1419,8 @@ fn create_new_profile(profiles: &[Profile]) -> io::Result<String> {
 
 // ---------- shared login (Windows Credential Manager) ----------
 
-const CRED_TARGET: &str = "gemini:antigravity";
+// Newer Antigravity builds use "gemini:antigravity-unified"; older builds used "gemini:antigravity".
+const CRED_TARGETS: [&str; 2] = ["gemini:antigravity-unified", "gemini:antigravity"];
 const CRED_TYPE_GENERIC: u32 = 1;
 const CRED_PERSIST_LOCAL_MACHINE: u32 = 2;
 
@@ -1540,15 +1543,22 @@ fn cred_delete_target(target_name: &str) -> bool {
 }
 
 fn cred_read() -> Option<Snapshot> {
-    cred_read_target(CRED_TARGET)
+    CRED_TARGETS
+        .iter()
+        .find_map(|target| cred_read_target(target).filter(|s| !s.blob.is_empty()))
 }
 
 fn cred_write(snap: &Snapshot) -> bool {
-    cred_write_target(CRED_TARGET, snap)
+    // Write to the unified target first (and keep the legacy target in sync for older builds).
+    let primary = cred_write_target(CRED_TARGETS[0], snap);
+    let legacy = cred_write_target(CRED_TARGETS[1], snap);
+    primary || legacy
 }
 
 fn clear_live_credential() {
-    let _ = cred_delete_target(CRED_TARGET);
+    for target in CRED_TARGETS {
+        let _ = cred_delete_target(target);
+    }
 }
 
 // Clear the shared live credential before opening an unsaved profile unless it already
@@ -1766,6 +1776,7 @@ mod tests {
     #[test]
     fn filters_app_profiles() {
         assert!(is_launchable("Antigravity"));
+        assert!(is_launchable("antigravity"));
         assert!(is_launchable("Antigravity2"));
         assert!(is_launchable("Antigravity10"));
         assert!(!is_launchable("Antigravity IDE"));
@@ -1909,6 +1920,7 @@ mod tests {
     fn live_credential_roundtrip() {
         let snap = cred_read().expect("Antigravity credential present");
         assert!(!snap.blob.is_empty());
+        assert!(!snap.email.is_empty(), "expected email parsed from live credential");
         let profile = "_selftest";
         write_snapshot(profile, &snap).expect("write snapshot");
         assert_eq!(read_snapshot(profile).expect("read snapshot").blob, snap.blob);
