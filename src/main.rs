@@ -627,11 +627,20 @@ impl eframe::App for App {
     }
 }
 
+fn app_icon() -> eframe::egui::IconData {
+    eframe::egui::IconData {
+        rgba: include_bytes!("../assets/icon_64.rgba").to_vec(),
+        width: 64,
+        height: 64,
+    }
+}
+
 fn run_gui() {
     let options = eframe::NativeOptions {
         viewport: eframe::egui::ViewportBuilder::default()
             .with_inner_size([520.0, 440.0])
-            .with_min_inner_size([420.0, 280.0]),
+            .with_min_inner_size([420.0, 280.0])
+            .with_icon(std::sync::Arc::new(app_icon())),
         ..Default::default()
     };
     if let Err(e) = eframe::run_native(
@@ -661,10 +670,13 @@ fn discover_profiles() -> io::Result<Vec<Profile>> {
             continue;
         }
         let dir = entry.path();
-        let account = read_account(&dir).unwrap_or_else(|| "(not signed in)".to_string());
         let login = read_snapshot(&name)
             .map(|s| s.email.clone())
             .filter(|e| !e.is_empty());
+        if !is_real_profile_dir(&dir) && login.is_none() {
+            continue;
+        }
+        let account = read_account(&dir).unwrap_or_else(|| "(not signed in)".to_string());
         let label = labels.get(&name).cloned();
         let last_used = read_last_used(&dir);
         profiles.push(Profile {
@@ -687,6 +699,14 @@ fn strip_antigravity_prefix(name: &str) -> Option<&str> {
     name.get(..PREFIX.len())
         .filter(|p| p.eq_ignore_ascii_case(PREFIX))
         .map(|_| &name[PREFIX.len()..])
+}
+
+// Ignore stub folders (e.g. %APPDATA%\antigravity with only `credential-user-scope`,
+// which Antigravity writes on every launch even when running another --user-data-dir).
+fn is_real_profile_dir(dir: &Path) -> bool {
+    dir.join("app_storage.json").exists()
+        || dir.join("Preferences").exists()
+        || dir.join("Local State").exists()
 }
 
 fn is_launchable(name: &str) -> bool {
@@ -1832,6 +1852,12 @@ mod tests {
         assert_eq!(desktop_index(&ids, &d0), Some(0));
         assert_eq!(desktop_index(&ids, &d1), Some(1));
         assert_eq!(desktop_index(&ids, &[3u8; 16]), None);
+
+        let icon = app_icon();
+        assert_eq!(icon.width, 64);
+        assert_eq!(icon.height, 64);
+        assert_eq!(icon.rgba.len(), 64 * 64 * 4);
+        assert_eq!(icon.rgba[3], 0, "top-left corner must be transparent");
     }
 
     #[test]
