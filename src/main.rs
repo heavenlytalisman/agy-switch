@@ -689,7 +689,33 @@ fn discover_profiles() -> io::Result<Vec<Profile>> {
         });
     }
     profiles.sort_by_key(|p| profile_order(&p.name));
+    filter_phantom_default(&mut profiles);
     Ok(profiles)
+}
+
+// Antigravity's auto-updater (or a Start Menu launch) restarts without --user-data-dir,
+// populating the bare %APPDATA%\antigravity folder with whichever account is currently live.
+// Hide that bare default folder when it has no saved login/label and duplicates a numbered profile.
+fn filter_phantom_default(profiles: &mut Vec<Profile>) {
+    let has_numbered = profiles
+        .iter()
+        .any(|p| strip_antigravity_prefix(&p.name).is_some_and(|r| !r.is_empty()));
+    if !has_numbered {
+        return;
+    }
+    let numbered_accounts: Vec<String> = profiles
+        .iter()
+        .filter(|p| strip_antigravity_prefix(&p.name).is_some_and(|r| !r.is_empty()))
+        .map(|p| p.account.to_ascii_lowercase())
+        .collect();
+    profiles.retain(|p| {
+        let is_bare_default = strip_antigravity_prefix(&p.name) == Some("");
+        if !is_bare_default || p.login.is_some() || p.label.is_some() {
+            return true;
+        }
+        let acc = p.account.to_ascii_lowercase();
+        acc != "(not signed in)" && !numbered_accounts.contains(&acc)
+    });
 }
 
 // Only the standalone app's own profiles: "Antigravity" or "Antigravity<N>" (case-insensitive on Windows).
@@ -1858,6 +1884,42 @@ mod tests {
         assert_eq!(icon.height, 64);
         assert_eq!(icon.rgba.len(), 64 * 64 * 4);
         assert_eq!(icon.rgba[3], 0, "top-left corner must be transparent");
+    }
+
+    #[test]
+    fn filters_phantom_default_profile() {
+        let mk = |name: &str, account: &str, login: Option<&str>, label: Option<&str>| Profile {
+            name: name.to_string(),
+            dir: PathBuf::new(),
+            account: account.to_string(),
+            login: login.map(str::to_string),
+            label: label.map(str::to_string),
+            last_used: None,
+        };
+        // Auto-updater recreated bare `antigravity` duplicating Antigravity5 -> drop it.
+        let mut ps = vec![
+            mk("antigravity", "a@example.com", None, None),
+            mk("Antigravity5", "a@example.com", Some("a@example.com"), Some("4")),
+        ];
+        filter_phantom_default(&mut ps);
+        assert_eq!(ps.len(), 1);
+        assert_eq!(ps[0].name, "Antigravity5");
+
+        // Bare `Antigravity` with its own unique account -> keep it.
+        let mut ps2 = vec![
+            mk("Antigravity", "unique@example.com", None, None),
+            mk("Antigravity2", "other@example.com", Some("other@example.com"), None),
+        ];
+        filter_phantom_default(&mut ps2);
+        assert_eq!(ps2.len(), 2);
+
+        // Bare `Antigravity` with a saved login -> keep it.
+        let mut ps3 = vec![
+            mk("Antigravity", "a@example.com", Some("a@example.com"), None),
+            mk("Antigravity2", "a@example.com", Some("a@example.com"), None),
+        ];
+        filter_phantom_default(&mut ps3);
+        assert_eq!(ps3.len(), 2);
     }
 
     #[test]
